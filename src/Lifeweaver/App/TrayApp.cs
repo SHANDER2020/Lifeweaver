@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Runtime;
 using Lifeweaver.Core;
 using Lifeweaver.Native;
 using Lifeweaver.UI;
@@ -27,6 +28,13 @@ public sealed class TrayApp : ApplicationContext
     const int ForegroundRetryDelayMs = 100;
     /// <summary>Minimum time between two "Помилка" toasts from <see cref="RecoverFromError"/>.</summary>
     public const int ErrorToastIntervalMs = 2_000;
+    /// <summary>
+    /// Wait after start-up and after an overlay closes before giving memory back (<see cref="TrimMemory"/>),
+    /// so the trim runs once things are idle, not while the user may still be acting.
+    /// </summary>
+    const int TrimDelayMs = 2_000;
+    /// <summary>Side of the screen corner <see cref="WarmUp"/> captures.</summary>
+    const int WarmUpSizePx = 16;
 
     readonly AppSettings _settings;
     readonly NotifyIcon _notifyIcon;
@@ -36,6 +44,7 @@ public sealed class TrayApp : ApplicationContext
     readonly System.Windows.Forms.Timer _menuCaptureTimer = new() { Interval = MenuFadeMs };
     readonly System.Windows.Forms.Timer _iconReAddTimer = new() { Interval = IconReAddDelayMs };
     readonly System.Windows.Forms.Timer _hookRetryTimer = new() { Interval = HookRetryIntervalMs };
+    readonly System.Windows.Forms.Timer _trimTimer = new() { Interval = TrimDelayMs };
     int _hookRetriesLeft = HookRetryAttempts;
     bool _captureWhenMenuClosed;
     IntPtr _iconHandle;
@@ -108,6 +117,11 @@ public sealed class TrayApp : ApplicationContext
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
 
+        _trimTimer.Tick += (_, _) =>
+        {
+            _trimTimer.Stop();
+            TrimMemory();
+        };
         SynchronizationContext.Current!.Post(_ => WarmUp(), null);
     }
 
@@ -138,7 +152,11 @@ public sealed class TrayApp : ApplicationContext
         {
             var shot = ScreenCapture.CaptureVirtualScreen(out var virtualBounds);
             overlay = new OverlayForm(shot, virtualBounds, _settings); // owns shot, also if it throws
-            overlay.OverlayClosed += () => { if (_overlay == overlay) _overlay = null; };
+            overlay.OverlayClosed += () =>
+            {
+                if (_overlay == overlay) _overlay = null;
+                ScheduleTrim();
+            };
             _overlay = overlay;
             overlay.Show();
             if (!overlay.ForceForeground()) RetryForegroundSoon(overlay);
@@ -214,19 +232,48 @@ public sealed class TrayApp : ApplicationContext
         }
     }
 
-    /// <summary>JITs the capture and overlay paths once so the first real hotkey opens fast.</summary>
+    /// <summary>
+    /// JITs the capture and overlay paths once so the first real hotkey opens fast. A tiny corner of the screen
+    /// is enough for that: the code is the same, without allocating full-screen bitmaps.
+    /// </summary>
     void WarmUp()
     {
         if (_cleanedUp || _overlay is not null) return;
         try
         {
-            var shot = ScreenCapture.CaptureVirtualScreen(out var virtualBounds);
-            new OverlayForm(shot, virtualBounds, _settings).Dispose();
+            var corner = new Rectangle(ScreenCapture.VirtualScreenBounds().Location, new Size(WarmUpSizePx, WarmUpSizePx));
+            new OverlayForm(ScreenCapture.Capture(corner), corner, _settings).Dispose();
         }
         catch (Exception ex)
         {
             Log.Write($"warm-up failed: {ex}");
         }
+        ScheduleTrim();
+    }
+
+    // ---------------------------------------------------------------- memory
+
+    /// <summary>(Re)starts the countdown to <see cref="TrimMemory"/>.</summary>
+    void ScheduleTrim()
+    {
+        if (_cleanedUp) return;
+        _trimTimer.Stop();
+        _trimTimer.Start();
+    }
+
+    /// <summary>
+    /// The app idles in the tray almost all the time: after a capture (or the start-up warm-up) compact the
+    /// managed heap, let finalizers release native leftovers, and drop the working set so idle pages go back to
+    /// the OS. Pages the next hotkey needs fault back in, normally from RAM (the standby list), which is cheap.
+    /// </summary>
+    void TrimMemory()
+    {
+        if (_cleanedUp || _overlay is not null) return; // an open overlay schedules another trim when it closes
+        GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+        GC.WaitForPendingFinalizers();
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+        Win32.SetProcessWorkingSetSize(Win32.GetCurrentProcess(), -1, -1);
     }
 
     // ---------------------------------------------------------------- keyboard hook
@@ -396,6 +443,7 @@ public sealed class TrayApp : ApplicationContext
         _menuCaptureTimer.Dispose();
         _iconReAddTimer.Dispose();
         _hookRetryTimer.Dispose();
+        _trimTimer.Dispose();
         _overlay?.Close();
         _settingsForm?.Close();
         _notifyIcon.Visible = false;

@@ -19,12 +19,21 @@ public static class ScreenCapture
     /// </remarks>
     public static Bitmap CaptureVirtualScreen(out Rectangle virtualBounds)
     {
-        virtualBounds = new Rectangle(
-            Win32.GetSystemMetrics(Win32.SM_XVIRTUALSCREEN),
-            Win32.GetSystemMetrics(Win32.SM_YVIRTUALSCREEN),
-            Win32.GetSystemMetrics(Win32.SM_CXVIRTUALSCREEN),
-            Win32.GetSystemMetrics(Win32.SM_CYVIRTUALSCREEN));
-        int w = virtualBounds.Width, h = virtualBounds.Height;
+        virtualBounds = VirtualScreenBounds();
+        return Capture(virtualBounds);
+    }
+
+    /// <summary>The virtual screen (all monitors) in desktop coordinates; the origin may be negative.</summary>
+    public static Rectangle VirtualScreenBounds() => new(
+        Win32.GetSystemMetrics(Win32.SM_XVIRTUALSCREEN),
+        Win32.GetSystemMetrics(Win32.SM_YVIRTUALSCREEN),
+        Win32.GetSystemMetrics(Win32.SM_CXVIRTUALSCREEN),
+        Win32.GetSystemMetrics(Win32.SM_CYVIRTUALSCREEN));
+
+    /// <summary>Captures <paramref name="bounds"/> (desktop coordinates) the same way as <see cref="CaptureVirtualScreen"/>.</summary>
+    public static Bitmap Capture(Rectangle bounds)
+    {
+        int w = bounds.Width, h = bounds.Height;
 
         var bmp = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
         IntPtr screenDc = IntPtr.Zero, memDc = IntPtr.Zero, hbm = IntPtr.Zero;
@@ -38,7 +47,7 @@ public static class ScreenCapture
             if (hbm == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error(), "CreateCompatibleBitmap failed");
 
             IntPtr old = Win32.SelectObject(memDc, hbm);
-            bool ok = Win32.BitBlt(memDc, 0, 0, w, h, screenDc, virtualBounds.X, virtualBounds.Y, Win32.SRCCOPY | Win32.CAPTUREBLT);
+            bool ok = Win32.BitBlt(memDc, 0, 0, w, h, screenDc, bounds.X, bounds.Y, Win32.SRCCOPY | Win32.CAPTUREBLT);
             int bltError = Marshal.GetLastWin32Error();
             Win32.SelectObject(memDc, old); // GetDIBits requires the bitmap not to be selected into a DC
             if (!ok) throw new Win32Exception(bltError, "BitBlt failed");
