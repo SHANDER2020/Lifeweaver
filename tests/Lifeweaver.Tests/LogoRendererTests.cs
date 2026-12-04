@@ -25,31 +25,47 @@ public class LogoRendererTests
     }
 
     [Fact]
-    public void Render_CornersAreTransparent_CentreIsTile()
+    public void Render_CornersAreTransparent_TileBetweenRoots()
     {
         using var bmp = LogoRenderer.Render(256);
         Assert.Equal(0, bmp.GetPixel(0, 0).A);
+        Assert.Equal(0, bmp.GetPixel(255, 0).A);
         Assert.Equal(0, bmp.GetPixel(255, 255).A);
-        AssertColor(Tile, At(bmp, 32, 32));
+        AssertColor(Tile, At(bmp, 32, 58));  // below the trunk
+        AssertColor(Tile, At(bmp, 10, 40));  // left of the crown and roots
     }
 
     [Fact]
-    public void Render_Large_WeavesBlueOverTopRightAndWhiteOverBottomLeft()
+    public void Render_Large_DrawsCrownTrunkRootsAndBranches()
     {
         using var bmp = LogoRenderer.Render(256);
-        AssertColor(Blue, At(bmp, 18, 32));   // blue vertical stroke
-        AssertColor(White, At(bmp, 46, 32));  // white vertical stroke
-        AssertColor(Blue, At(bmp, 46, 18));   // top-right crossing: blue on top
-        AssertColor(White, At(bmp, 18, 46));  // bottom-left crossing: white on top
-        AssertColor(Tile, At(bmp, 46, 22.5f)); // gap cut into the white strand beside the blue one
+        AssertColor(Blue, At(bmp, 32, 13));   // centre-top of the crown
+        AssertColor(Blue, At(bmp, 22, 28));   // left crown lobe
+        AssertColor(Blue, At(bmp, 42, 28));   // right crown lobe
+        AssertColor(White, At(bmp, 32, 48));  // trunk below the roots
+        AssertColor(White, At(bmp, 16.5f, 50)); // end of the left root
+        AssertColor(White, At(bmp, 47.5f, 50)); // end of the right root
+        AssertColor(Tile, At(bmp, 32, 27));   // branch line cut into the crown
     }
 
     [Fact]
-    public void Render_Small_UsesSimplifiedVariantWithBlueOnTop()
+    public void Render_Small_UsesSimplifiedVariantWithoutBranches()
     {
-        using var bmp = LogoRenderer.Render(64); // 1 px per unit, but full variant
-        AssertColor(White, At(bmp, 18, 46));
+        using var large = LogoRenderer.Render(64); // 1 px per unit, but full variant
+        AssertColor(Tile, At(large, 32, 27));     // branch cut through the crown
         using var small = LogoRenderer.Render(24);
-        AssertColor(Blue, At(small, 18, 46)); // simplified: blue drawn last, also at bottom-left
+        AssertColor(Blue, At(small, 32, 27));     // simplified: solid crown, no branch lines
+        AssertColor(White, At(small, 32, 48));    // thick trunk
+        AssertColor(Tile, At(small, 10, 40));
+    }
+
+    [Fact]
+    public void Render_16_KeepsCrownTrunkAndRootsDistinct()
+    {
+        using var bmp = LogoRenderer.Render(16);
+        Assert.Equal(0, bmp.GetPixel(0, 0).A);
+        AssertColor(Blue, At(bmp, 32, 16));
+        AssertColor(White, At(bmp, 32, 48));
+        AssertColor(Tile, At(bmp, 32, 60));
     }
 }
