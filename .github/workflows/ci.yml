@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Test
+        run: dotnet test Lifeweaver.sln -c Release
+
+      - name: Publish (self-contained single-file win-x64)
+        run: |
+          .\publish.ps1 -NoInstall
+          $exe = Get-Item publish\Lifeweaver.exe
+          "Lifeweaver.exe: {0:N1} MB" -f ($exe.Length / 1MB)
+
+      # The runner is an elevated administrator, so --install runs in-process (no UAC); --quiet keeps it from
+      # showing any message box (errors go to the exit code and %APPDATA%\Lifeweaver\log.txt) and from starting
+      # the tray app. Every launch has a timeout so a hung GUI cannot hang the job.
+      - name: Install smoke test
+        run: |
+          function Invoke-Lifeweaver([string[]]$Arguments) {
+            $p = Start-Process -FilePath publish\Lifeweaver.exe -ArgumentList $Arguments -PassThru
+            $null = $p.Handle # keep the handle so ExitCode is available after exit
+            if (-not $p.WaitForExit(120000)) {
+              Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+              throw "Lifeweaver $Arguments did not exit within 120 s"
+            }
+            if ($p.ExitCode -ne 0) { throw "Lifeweaver $Arguments exited with code $($p.ExitCode)" }
+          }
+
+          Invoke-Lifeweaver '--install', '--quiet'
+
+          if (-not (Test-Path "$env:ProgramFiles\Lifeweaver\Lifeweaver.exe")) { throw 'exe was not copied to Program Files' }
+
+          schtasks /Query /TN Lifeweaver
+          if ($LASTEXITCODE -ne 0) { throw "task Lifeweaver is not registered (schtasks exit $LASTEXITCODE)" }
+
+          $xml = (schtasks /Query /TN Lifeweaver /XML) -join "`n"
+          if ($xml -notmatch '<RunLevel>HighestAvailable</RunLevel>') { throw "task does not run with highest privileges:`n$xml" }
+          if ($xml -notmatch [regex]::Escape("<Command>$env:ProgramFiles\Lifeweaver\Lifeweaver.exe</Command>")) { throw "task does not run the installed exe:`n$xml" }
+
+          Invoke-Lifeweaver '--uninstall', '--quiet'
+
+          schtasks /Query /TN Lifeweaver 2>$null
+          if ($LASTEXITCODE -eq 0) { throw 'task Lifeweaver still exists after --uninstall' }
+          $global:LASTEXITCODE = 0
+          'Install smoke test passed'
+
+      - name: Show Lifeweaver log
+        if: always()
+        run: |
+          $log = "$env:APPDATA\Lifeweaver\log.txt"
+          if (Test-Path $log) { Get-Content $log } else { 'no log' }
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Lifeweaver
+          path: publish/Lifeweaver.exe
+          if-no-files-found: error
+

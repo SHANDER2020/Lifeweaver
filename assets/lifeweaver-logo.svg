@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="256" height="256">
+  <!-- Lifeweaver: two crop-corners woven into one selection frame (over / under) -->
+  <rect width="64" height="64" rx="14" fill="#17171A"/>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M18 54V18H54" stroke="#4DA3FF" stroke-width="7"/>
+    <path d="M46 10V46H10" stroke="#F2F2F2" stroke-width="7"/>
+    <!-- blue passes over white at top-right crossing -->
+    <path d="M39 18H53" stroke="#17171A" stroke-width="13" stroke-linecap="butt"/>
+    <path d="M36 18H54" stroke="#4DA3FF" stroke-width="7"/>
+    <!-- white passes over blue at bottom-left crossing -->
+    <path d="M11 46H25" stroke="#17171A" stroke-width="13" stroke-linecap="butt"/>
+    <path d="M10 46H28" stroke="#F2F2F2" stroke-width="7"/>
+  </g>
+</svg>

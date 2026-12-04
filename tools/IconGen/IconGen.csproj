@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- One-off generator for src/Lifeweaver/Resources/app.ico (not part of Lifeweaver.sln).
+       Run from the repo root (see Program.cs for the arguments): dotnet run with project tools/IconGen -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWindowsForms>true</UseWindowsForms>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\..\src\Lifeweaver\UI\LogoRenderer.cs" Link="LogoRenderer.cs" />
+  </ItemGroup>
+
+</Project>
