@@ -1,14 +1,21 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="256" height="256">
-  <!-- Lifeweaver: two crop-corners woven into one selection frame (over / under) -->
+  <!-- Lifeweaver: tree of life — round crown, trunk and roots -->
   <rect width="64" height="64" rx="14" fill="#17171A"/>
-  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M18 54V18H54" stroke="#4DA3FF" stroke-width="7"/>
-    <path d="M46 10V46H10" stroke="#F2F2F2" stroke-width="7"/>
-    <!-- blue passes over white at top-right crossing -->
-    <path d="M39 18H53" stroke="#17171A" stroke-width="13" stroke-linecap="butt"/>
-    <path d="M36 18H54" stroke="#4DA3FF" stroke-width="7"/>
-    <!-- white passes over blue at bottom-left crossing -->
-    <path d="M11 46H25" stroke="#17171A" stroke-width="13" stroke-linecap="butt"/>
-    <path d="M10 46H28" stroke="#F2F2F2" stroke-width="7"/>
+  <g fill="none" stroke="#F2F2F2" stroke-linecap="round">
+    <!-- trunk -->
+    <path d="M32 52V24" stroke-width="4"/>
+    <!-- roots -->
+    <path d="M32 40C27 46 21 48 16 50" stroke-width="3.5"/>
+    <path d="M32 40C37 46 43 48 48 50" stroke-width="3.5"/>
   </g>
+  <!-- crown -->
+  <g fill="#4DA3FF">
+    <circle cx="32" cy="20" r="9"/>
+    <circle cx="22" cy="26" r="7"/>
+    <circle cx="42" cy="26" r="7"/>
+    <circle cx="26" cy="15" r="6"/>
+    <circle cx="38" cy="15" r="6"/>
+  </g>
+  <!-- branches inside the crown -->
+  <path d="M32 36V26 M32 30L26 24 M32 30L38 24" fill="none" stroke="#17171A" stroke-width="2.5" stroke-linecap="round"/>
 </svg>
