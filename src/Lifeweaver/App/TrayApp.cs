@@ -166,6 +166,7 @@ public sealed class TrayApp : ApplicationContext
             Log.Write($"capture failed: {ex}");
             _overlay = null;
             overlay?.Dispose();
+            ScheduleTrim(); // Dispose (unlike Close) raises no OverlayClosed, so release the capture's memory here
             Toast.Show("✕ Не вдалося зробити скрін", error: true);
         }
     }
