@@ -12,9 +12,12 @@ public sealed class OcrService : IDisposable
 
     readonly Func<IOcrEngine> _createEngine;
     readonly SemaphoreSlim _gate = new(1, 1);
-    readonly System.Threading.Timer _idleTimer;
     readonly SynchronizationContext? _context;
     IOcrEngine? _engine;
+    // Both guarded by the gate. Every (re)arm gets a new timer and stamp, so a callback of an earlier arm that is
+    // already queued when a new request starts cannot dispose the engine that request is about to use.
+    System.Threading.Timer? _idleTimer;
+    long _idleStamp;
     volatile bool _disposed;
 
     /// <summary>Raised after the idle engine was disposed, on the creating thread's context (if it had one).</summary>
@@ -27,7 +30,6 @@ public sealed class OcrService : IDisposable
         _createEngine = createEngine;
         IdleTimeout = idleTimeout ?? DefaultIdleTimeout;
         _context = SynchronizationContext.Current;
-        _idleTimer = new System.Threading.Timer(_ => ReleaseIfIdle());
     }
 
     /// <summary>Whether an engine is currently loaded.</summary>
@@ -47,7 +49,7 @@ public sealed class OcrService : IDisposable
         try
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            ArmIdleTimer(Timeout.InfiniteTimeSpan);
+            ArmIdleTimer(start: false);
             cancel.ThrowIfCancellationRequested();
             _engine ??= _createEngine();
             cancel.ThrowIfCancellationRequested();
@@ -55,28 +57,52 @@ public sealed class OcrService : IDisposable
         }
         finally
         {
-            if (_disposed) DisposeEngine();
-            else if (_engine is not null) ArmIdleTimer(IdleTimeout);
+            if (_disposed)
+            {
+                ArmIdleTimer(start: false);
+                DisposeEngine();
+            }
+            else if (_engine is not null) ArmIdleTimer(start: true);
             _gate.Release();
         }
     }
 
-    /// <summary>(Re)starts or stops the idle countdown; caller holds the gate.</summary>
-    void ArmIdleTimer(TimeSpan due)
+    /// <summary>Stops the idle countdown and, if <paramref name="start"/>, starts a fresh one; caller holds the gate.</summary>
+    void ArmIdleTimer(bool start)
     {
-        try { _idleTimer.Change(due, Timeout.InfiniteTimeSpan); }
-        catch (ObjectDisposedException) { DisposeEngine(); } // Dispose ran meanwhile and left the engine to us
+        long stamp = ++_idleStamp; // callbacks of earlier arms are stale from now on
+        _idleTimer?.Dispose();
+        _idleTimer = start ? new System.Threading.Timer(_ => ReleaseIfIdle(stamp), null, IdleTimeout, Timeout.InfiniteTimeSpan) : null;
     }
 
-    void ReleaseIfIdle()
+    /// <summary>Idle timer callback (thread pool): disposes the engine unless a request ran since this timer was armed.</summary>
+    void ReleaseIfIdle(long stamp)
     {
         if (!_gate.Wait(0)) return; // a request is running; it re-arms the timer when it ends
         bool released;
-        try { released = DisposeEngine(); }
+        try
+        {
+            if (stamp != _idleStamp) return; // stale: a later request re-armed (or stopped) the countdown
+            ArmIdleTimer(start: false);
+            released = DisposeEngine();
+        }
         finally { _gate.Release(); }
-        if (!released || _disposed) return;
-        if (_context is null) EngineReleased?.Invoke();
-        else _context.Post(_ => { if (!_disposed) EngineReleased?.Invoke(); }, null);
+        if (released && !_disposed) RaiseEngineReleased();
+    }
+
+    /// <summary>Raises <see cref="EngineReleased"/> on the creating context; never throws on the pool thread
+    /// (the UI context may already be gone at shutdown).</summary>
+    void RaiseEngineReleased()
+    {
+        try
+        {
+            if (_context is null) EngineReleased?.Invoke();
+            else _context.Post(_ => { if (!_disposed) EngineReleased?.Invoke(); }, null);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
+        {
+            Core.Log.Write($"OCR engine released, but the UI could not be notified: {ex.Message}");
+        }
     }
 
     /// <summary>Disposes the engine if there is one (caller holds the gate); returns whether it did.</summary>
@@ -95,9 +121,14 @@ public sealed class OcrService : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        _idleTimer.Dispose();
-        if (!_gate.Wait(0)) return; // the running request disposes the engine in its finally
-        try { DisposeEngine(); }
+        // A running request disposes the engine in its finally; a timer it armed just before seeing the flag
+        // disposes it when it fires (ReleaseIfIdle does not check the flag before disposing).
+        if (!_gate.Wait(0)) return;
+        try
+        {
+            ArmIdleTimer(start: false);
+            DisposeEngine();
+        }
         finally { _gate.Release(); }
     }
 }
