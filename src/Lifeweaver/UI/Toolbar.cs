@@ -7,7 +7,7 @@ namespace Lifeweaver.UI;
 /// <summary>The active drawing tool. <see cref="Select"/> means no tool: the selection itself is moved and resized.</summary>
 public enum Tool { Select, Arrow, Rect, Pen, Text, Marker, Number, Blur }
 
-public enum ToolbarHitKind { None, Tool, Color, Width, Undo, Copy, Save, Close, Swatch }
+public enum ToolbarHitKind { None, Tool, Ocr, Color, Width, Undo, Copy, Save, Close, Swatch }
 
 /// <summary>What a point on the toolbar hits: a tool button (<see cref="Tool"/>), a palette swatch (<see cref="Swatch"/>), or a command.</summary>
 public readonly record struct ToolbarHit(ToolbarHitKind Kind, Tool Tool = Tool.Select, int Swatch = -1)
@@ -16,8 +16,8 @@ public readonly record struct ToolbarHit(ToolbarHitKind Kind, Tool Tool = Tool.S
 }
 
 /// <summary>
-/// The floating dark "pill" under the selection: tools · colour, thickness · undo · copy, save, close, plus its
-/// colour palette popup and own-drawn tooltips. Pure layout/painting/hit-testing in virtual-relative pixels;
+/// The floating dark "pill" under the selection: tools · text recognition · colour, thickness · undo · copy, save,
+/// close, plus its colour palette popup, own-drawn tooltips and the "recognizing text" status popup. Pure layout/painting/hit-testing in virtual-relative pixels;
 /// the overlay owns input and repaints <see cref="PaintBounds"/> before and after every change.
 /// </summary>
 public sealed class Toolbar : IDisposable
@@ -28,6 +28,7 @@ public sealed class Toolbar : IDisposable
     const int PillGapPx = 10, PopupGapPx = 6, ShadowPx = 10, ShadowOffsetPx = 4;
     const int SwatchDotPx = 18, ColorDotPx = 16, ThicknessLinePx = 14;
     const int TipFontPx = 12, TipPadXPx = 8, TipPadYPx = 4, TipRadiusPx = 6;
+    const int SpinnerPx = 12, SpinnerGapPx = 7, SpinnerSteps = 12;
 
     static readonly Color IconColor = Color.FromArgb(0xDD, 0xDD, 0xDD);
     static readonly Color HoverFill = Color.FromArgb(0x14, 0xFF, 0xFF, 0xFF);
@@ -46,6 +47,8 @@ public sealed class Toolbar : IDisposable
         T(Tool.Pen, "Олівець (P)", Glyph.Pen), T(Tool.Text, "Текст (T)", Glyph.Text),
         T(Tool.Marker, "Маркер (M)", Glyph.Marker), T(Tool.Number, "Номер (N)", Glyph.Number),
         T(Tool.Blur, "Розмиття (B)", Glyph.Blur),
+        null,
+        C(ToolbarHitKind.Ocr, "Розпізнати текст (Ctrl+T)", Glyph.Ocr),
         null,
         C(ToolbarHitKind.Color, "Колір"), C(ToolbarHitKind.Width, "Товщина"),
         null,
@@ -80,6 +83,9 @@ public sealed class Toolbar : IDisposable
     public bool TooltipShown { get; private set; }
     public bool HasHoverTip => _hover >= 0 && !PaletteOpen;
     public string? HoverTip => _hover >= 0 ? _buttons[_hover].Item.Tip : null;
+    /// <summary>Text of the status popup (with a spinner) shown while a long command runs; null when there is none.</summary>
+    public string? Status { get; private set; }
+    int _spinnerStep;
 
     /// <summary>Everything currently painted, shadows included; Empty while hidden.</summary>
     public Rectangle PaintBounds
@@ -91,6 +97,7 @@ public sealed class Toolbar : IDisposable
             Rectangle r = Rectangle.Inflate(Bounds, shadow, shadow);
             if (PaletteOpen) r = Rectangle.Union(r, Rectangle.Inflate(PaletteBounds, shadow, shadow));
             if (TooltipShown && HasHoverTip) r = Rectangle.Union(r, Rectangle.Inflate(TooltipBounds(), shadow, shadow));
+            if (Status is not null) r = Rectangle.Union(r, Rectangle.Inflate(StatusBounds(), shadow, shadow));
             return r;
         }
     }
@@ -154,6 +161,20 @@ public sealed class Toolbar : IDisposable
         if (below) return under + height <= _monitor.Bottom ? under : over;
         return over >= _monitor.Top ? over : under;
     }
+
+    /// <summary>Shows the status popup (it replaces the palette and the tooltip until <see cref="HideStatus"/>).</summary>
+    public void ShowStatus(string text)
+    {
+        Status = text;
+        _spinnerStep = 0;
+        ClosePalette();
+        ClearHover();
+    }
+
+    public void HideStatus() => Status = null;
+
+    /// <summary>Turns the status spinner one step.</summary>
+    public void AdvanceSpinner() => _spinnerStep = (_spinnerStep + 1) % SpinnerSteps;
 
     public void Hide()
     {
@@ -258,7 +279,8 @@ public sealed class Toolbar : IDisposable
                 foreach (var s in _separators) g.FillRectangle(sep, s);
             for (int i = 0; i < _buttons.Count; i++) PaintButton(g, _buttons[i].R, _buttons[i].Item, i == _hover);
 
-            if (PaletteOpen) PaintPalette(g);
+            if (Status is not null) PaintStatus(g);
+            else if (PaletteOpen) PaintPalette(g);
             else if (TooltipShown && HasHoverTip) PaintTooltip(g);
         }
         finally { g.Restore(state); }
@@ -380,6 +402,37 @@ public sealed class Toolbar : IDisposable
         using var text = new SolidBrush(Color.FromArgb(0xEE, 0xEE, 0xEE));
         using var format = new StringFormat(StringFormatFlags.NoWrap) { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
         g.DrawString(HoverTip, TipFont, text, box, format);
+    }
+
+    /// <summary>Status popup: centred on the text-recognition button, on the side away from the selection.</summary>
+    Rectangle StatusBounds()
+    {
+        Size text = TextRenderer.MeasureText(Status ?? "", TipFont, Size.Empty, TextFormatFlags.NoPadding);
+        var size = new Size(text.Width + Scale(SpinnerPx) + Scale(SpinnerGapPx) + 2 * Scale(TipPadXPx),
+            Math.Max(text.Height, Scale(SpinnerPx)) + 2 * Scale(TipPadYPx) + Scale(2));
+        Rectangle anchor = _buttons.FirstOrDefault(b => b.Item.Hit.Kind == ToolbarHitKind.Ocr).R;
+        if (anchor.IsEmpty) anchor = Bounds;
+        int x = SelectionMath.Clamp(anchor.X + anchor.Width / 2 - size.Width / 2, _monitor.Left, _monitor.Right - size.Width);
+        return new Rectangle(x, AwayFromSelection(size.Height, Scale(PopupGapPx)), size.Width, size.Height);
+    }
+
+    void PaintStatus(Graphics g)
+    {
+        Rectangle box = StatusBounds();
+        PaintPanel(g, box, Scale(TipRadiusPx));
+
+        // A 270° arc that turns one step per AdvanceSpinner.
+        float d = Scale(SpinnerPx), w = Math.Max(1.5f, Theme.Scale(2f, _dpi));
+        float sx = box.X + Scale(TipPadXPx) + w / 2, sy = box.Y + (box.Height - d) / 2f + w / 2;
+        using (var track = new Pen(Color.FromArgb(0x30, 0xFF, 0xFF, 0xFF), w))
+            g.DrawEllipse(track, sx, sy, d - w, d - w);
+        using (var arc = new Pen(Theme.Accent, w) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+            g.DrawArc(arc, sx, sy, d - w, d - w, _spinnerStep * 360f / SpinnerSteps, 270);
+
+        var textBox = Rectangle.FromLTRB(box.X + Scale(TipPadXPx) + Scale(SpinnerPx) + Scale(SpinnerGapPx), box.Y, box.Right, box.Bottom); // the right padding is slack for GDI+ text
+        using var text = new SolidBrush(Color.FromArgb(0xEE, 0xEE, 0xEE));
+        using var format = new StringFormat(StringFormatFlags.NoWrap) { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center };
+        g.DrawString(Status, TipFont, text, textBox, format);
     }
 
     Font TipFont

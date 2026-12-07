@@ -4,13 +4,14 @@ using Lifeweaver.Core;
 namespace Lifeweaver.UI;
 
 /// <summary>
-/// The overlay's output commands: clipboard, instant save, Save As. Each shows the success or error toast and
+/// The overlay's output commands: clipboard (image or recognized text), instant save, Save As. Each shows the success or error toast and
 /// returns true only on success (the caller then closes the overlay; on failure the overlay must stay open).
 /// <c>compose</c> produces the final image and is called at most once, only when it is actually needed.
 /// </summary>
 internal static class CaptureActions
 {
     const string CopiedText = "✓ Скопійовано";
+    const string TextCopiedText = "✓ Текст скопійовано";
     const string SavedText = "✓ Збережено";
     const string CopyFailedText = "✕ Не вдалося скопіювати";
     const string SaveFailedText = "✕ Не вдалося зберегти";
@@ -31,6 +32,23 @@ internal static class CaptureActions
         }
         Toast.Show(copied ? CopiedText : CopyFailedText, error: !copied);
         return copied;
+    }
+
+    /// <summary>Puts recognized <paramref name="text"/> on the clipboard (Unicode text), with the same retries as an image.</summary>
+    public static bool CopyText(string text)
+    {
+        try
+        {
+            Clipboard.SetDataObject(new DataObject(DataFormats.UnicodeText, text), copy: true, retryTimes: 5, retryDelay: 50);
+        }
+        catch (Exception ex) // clipboard busy or refusing the data: the overlay stays open
+        {
+            Log.Error("copying the recognized text to the clipboard failed", ex);
+            Toast.Show(CopyFailedText, error: true);
+            return false;
+        }
+        Toast.Show(TextCopiedText);
+        return true;
     }
 
     /// <summary>PNG into <paramref name="folder"/> (created if missing) under the next free capture-time name.</summary>

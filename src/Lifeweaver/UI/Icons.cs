@@ -2,7 +2,7 @@ using System.Drawing.Drawing2D;
 
 namespace Lifeweaver.UI;
 
-public enum Glyph { Arrow, Rect, Pen, Text, Marker, Number, Blur, Undo, Copy, Save, Close }
+public enum Glyph { Arrow, Rect, Pen, Text, Marker, Number, Blur, Ocr, Undo, Copy, Save, Close }
 
 /// <summary>
 /// Toolbar icons as vector paths on a 24-unit grid (the same grid as the approved SVG mockup), scaled to an
@@ -77,6 +77,14 @@ public static class Icons
                 for (int i = 0; i < 3; i++)
                     for (int j = 0; j < 3; j++)
                         if ((i + j) % 2 == 0) f.AddRectangle(new RectangleF(3.5f + i * cell, 3.5f + j * cell, cell, cell));
+                break;
+            case Glyph.Ocr: // text recognition: a "T" inside the four corners of a scan frame
+                Line(s, (3, 8), (3, 3), (8, 3));
+                Line(s, (16, 3), (21, 3), (21, 8));
+                Line(s, (21, 16), (21, 21), (16, 21));
+                Line(s, (8, 21), (3, 21), (3, 16));
+                Line(s, (8, 8.5f), (16, 8.5f));
+                Line(s, (12, 8.5f), (12, 16));
                 break;
             case Glyph.Undo:
                 Line(s, (9, 14), (4, 9), (9, 4));

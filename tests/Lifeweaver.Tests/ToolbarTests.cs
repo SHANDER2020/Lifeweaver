@@ -46,6 +46,7 @@ public class ToolbarTests
         ToolbarHit[] expected =
         [
             T(Tool.Arrow), T(Tool.Rect), T(Tool.Pen), T(Tool.Text), T(Tool.Marker), T(Tool.Number), T(Tool.Blur),
+            new(ToolbarHitKind.Ocr),
             new(ToolbarHitKind.Color), new(ToolbarHitKind.Width),
             new(ToolbarHitKind.Undo),
             new(ToolbarHitKind.Copy), new(ToolbarHitKind.Save), new(ToolbarHitKind.Close),
@@ -57,8 +58,35 @@ public class ToolbarTests
     public void Size_At96Dpi_Is28pxButtonsWith2pxGapsAndSeparators()
     {
         using var bar = Laid();
-        // 13 buttons * 28 + 15 gaps * 2 + 3 separators * 7 + padding 2 * 6 + border 2 * 1
-        Assert.Equal(new Size(13 * 28 + 15 * 2 + 3 * 7 + 12 + 2, 28 + 10 + 2), bar.Bounds.Size);
+        // 14 buttons * 28 + 17 gaps * 2 + 4 separators * 7 + padding 2 * 6 + border 2 * 1
+        Assert.Equal(new Size(14 * 28 + 17 * 2 + 4 * 7 + 12 + 2, 28 + 10 + 2), bar.Bounds.Size);
+    }
+
+    [Fact]
+    public void OcrButton_HasTooltipWithShortcut()
+    {
+        using var bar = Laid();
+        int y = bar.Bounds.Y + bar.Bounds.Height / 2;
+        int x = Enumerable.Range(bar.Bounds.Left, bar.Bounds.Width).First(x => bar.HitTest(new Point(x, y)).Kind == ToolbarHitKind.Ocr);
+        bar.SetHover(new Point(x + 2, y));
+        Assert.Equal("Розпізнати текст (Ctrl+T)", bar.HoverTip);
+    }
+
+    [Fact]
+    public void Status_IsPaintedAwayFromSelection_ReplacesPaletteAndTooltip_UntilHidden()
+    {
+        using var bar = Laid();
+        bar.TogglePalette();
+        Rectangle before = bar.PaintBounds;
+        bar.ShowStatus("Розпізнаю текст…");
+        Assert.Equal("Розпізнаю текст…", bar.Status);
+        Assert.False(bar.PaletteOpen);
+        Assert.False(bar.HasHoverTip);
+        Assert.True(bar.PaintBounds.Bottom > bar.Bounds.Bottom + 10); // the popup sits below the pill (pill is under the selection)
+        bar.AdvanceSpinner();
+        bar.HideStatus();
+        Assert.Null(bar.Status);
+        Assert.True(bar.PaintBounds.Height < before.Height + 1);
     }
 
     [Fact]

@@ -3,14 +3,15 @@ using System.Drawing.Imaging;
 using System.Drawing.Text;
 using Lifeweaver.Core;
 using Lifeweaver.Native;
+using Lifeweaver.Ocr;
 using SelectionHandle = Lifeweaver.Core.Handle; // Form.Handle (the HWND) hides the enum name
 
 namespace Lifeweaver.UI;
 
 /// <summary>
 /// Full-virtual-screen window showing the frozen capture dimmed, where the user drags out a region and
-/// annotates, copies or saves it. Client coordinates == virtual-relative physical pixels == bitmap coordinates
-/// (the window sits exactly on the virtual screen, AutoScaleMode None, DPI changes ignored).
+/// annotates, copies or saves it, or copies the text in it (OCR). Client coordinates == virtual-relative physical
+/// pixels == bitmap coordinates (the window sits exactly on the virtual screen, AutoScaleMode None, DPI changes ignored).
 /// </summary>
 public sealed class OverlayForm : Form
 {
@@ -18,6 +19,10 @@ public sealed class OverlayForm : Form
 
     const int CaretBlinkMs = 530;
     const int TooltipDelayMs = 500;
+    const int SpinnerMs = 80;
+    const string RecognizingText = "Розпізнаю текст…";
+    const string NoTextFoundText = "Текст не знайдено";
+    const string RecognitionFailedText = "✕ Не вдалося розпізнати текст";
 
     readonly Bitmap _shot;
     readonly Bitmap _dimmed;
@@ -31,6 +36,8 @@ public sealed class OverlayForm : Form
     readonly ToolController _tools;
     readonly System.Windows.Forms.Timer _caretTimer = new() { Interval = CaretBlinkMs };
     readonly System.Windows.Forms.Timer _tooltipTimer = new() { Interval = TooltipDelayMs };
+    readonly System.Windows.Forms.Timer _spinnerTimer = new() { Interval = SpinnerMs };
+    readonly OcrService? _ocr;
 
     Rectangle _selection;  // normalised, inside _area; Empty until the user drags one
     int _dpi;              // DPI of the monitor holding the selection centre (UI element sizes follow it)
@@ -42,11 +49,14 @@ public sealed class OverlayForm : Form
     Point _dragStart;
     Rectangle _dragStartSelection;
     SelectionHandle _dragHandle;
+    /// <summary>Set while text recognition runs: all input but Esc (cancel) is ignored meanwhile.</summary>
+    CancellationTokenSource? _recognition;
 
     public event Action? OverlayClosed;
 
     /// <param name="shot">The capture of <paramref name="virtualBounds"/> (Format32bppPArgb); the overlay owns and disposes it.</param>
-    public OverlayForm(Bitmap shot, Rectangle virtualBounds, AppSettings settings)
+    /// <param name="ocr">Text recognition (shared, not owned); null disables it.</param>
+    public OverlayForm(Bitmap shot, Rectangle virtualBounds, AppSettings settings, OcrService? ocr = null)
     {
         if (shot.Size != virtualBounds.Size)
         {
@@ -58,6 +68,7 @@ public sealed class OverlayForm : Form
         _virtualBounds = virtualBounds;
         _area = new Rectangle(Point.Empty, virtualBounds.Size);
         _settings = settings;
+        _ocr = ocr;
         try
         {
             _dimmed = CreateDimmed(shot);
@@ -79,6 +90,7 @@ public sealed class OverlayForm : Form
             _tooltipTimer.Stop();
             ChangeToolbar(t => t.ShowTooltip());
         };
+        _spinnerTimer.Tick += (_, _) => ChangeToolbar(t => t.AdvanceSpinner());
 
         AutoScaleMode = AutoScaleMode.None;
         FormBorderStyle = FormBorderStyle.None;
@@ -173,12 +185,14 @@ public sealed class OverlayForm : Form
     {
         if (_released) return;
         _released = true;
+        _recognition?.Cancel(); // its continuation sees _released and does nothing
         _shot.Dispose();
         _dimmed.Dispose();
         _buffers.Dispose();
         _labelFont?.Dispose();
         _caretTimer.Dispose();
         _tooltipTimer.Dispose();
+        _spinnerTimer.Dispose();
         _tools.Dispose();
         _doc.Dispose();
         _toolbar.Dispose();
@@ -228,7 +242,7 @@ public sealed class OverlayForm : Form
     protected override void OnMouseDown(MouseEventArgs e)
     {
         base.OnMouseDown(e);
-        if (e.Button != MouseButtons.Left || _drag != DragMode.None) return;
+        if (e.Button != MouseButtons.Left || _drag != DragMode.None || IsRecognizing) return;
 
         Point p = ClampToArea(e.Location);
         _tooltipTimer.Stop();
@@ -272,6 +286,7 @@ public sealed class OverlayForm : Form
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
+        if (IsRecognizing) return;
         switch (_drag)
         {
             case DragMode.Create:
@@ -323,7 +338,7 @@ public sealed class OverlayForm : Form
     void UpdateCursor(Point p)
     {
         Tool tool = _toolbar.Active;
-        Cursor cursor = _toolbar.Contains(p) ? Cursors.Default : HitTestSelection(p) switch
+        Cursor cursor = IsRecognizing ? Cursors.AppStarting : _toolbar.Contains(p) ? Cursors.Default : HitTestSelection(p) switch
         {
             SelectionHandle.Move when tool == Tool.Text => Cursors.IBeam,
             SelectionHandle.Move when tool != Tool.Select => Cursors.Cross,
@@ -390,6 +405,9 @@ public sealed class OverlayForm : Form
                 ChangeToolbar(t => t.CycleWidth());
                 _tools.RefreshText();
                 break;
+            case ToolbarHitKind.Ocr:
+                RecognizeText();
+                break;
             case ToolbarHitKind.Undo:
                 Undo();
                 break;
@@ -425,7 +443,7 @@ public sealed class OverlayForm : Form
     protected override void OnKeyPress(KeyPressEventArgs e)
     {
         base.OnKeyPress(e);
-        if (!_tools.IsEditingText) return;
+        if (!_tools.IsEditingText || IsRecognizing) return;
         _tools.Type(e.KeyChar); // WM_CHAR: the character of whatever keyboard layout is active
         e.Handled = true;
         RestartCaret();
@@ -454,6 +472,12 @@ public sealed class OverlayForm : Form
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
+        if (IsRecognizing)
+        {
+            if (keyData == Keys.Escape) CancelRecognition();
+            else if (keyData == (Keys.Alt | Keys.F4)) return base.ProcessCmdKey(ref msg, keyData);
+            return true;
+        }
         if (_tools.IsEditingText)
         {
             switch (keyData)
@@ -475,7 +499,8 @@ public sealed class OverlayForm : Form
                 case Keys.Control | Keys.C:
                 case Keys.Control | Keys.S:
                 case Keys.Control | Keys.Shift | Keys.S:
-                    CommitText(); // then copy / save below
+                case Keys.Control | Keys.T:
+                    CommitText(); // then copy / save / recognize below
                     break;
                 default:
                     return base.ProcessCmdKey(ref msg, keyData); // characters arrive in OnKeyPress
@@ -500,6 +525,9 @@ public sealed class OverlayForm : Form
                 return true;
             case Keys.Control | Keys.Z:
                 Undo();
+                return true;
+            case Keys.Control | Keys.T:
+                RecognizeText();
                 return true;
         }
         if (Toolbar.ToolForKey(keyData) is Tool tool)
@@ -536,6 +564,66 @@ public sealed class OverlayForm : Form
     {
         if (_selection.IsEmpty) return;
         if (CaptureActions.SaveAs(this, ComposeSelection, _settings.SaveFolder, _capturedAt)) Close();
+    }
+
+    bool IsRecognizing => _recognition is not null;
+
+    /// <summary>
+    /// Recognizes the text in the selection of the raw capture (annotations are not part of it) on a background
+    /// thread. Success copies the text and closes the overlay; no text or an error leave it open with a toast.
+    /// </summary>
+    async void RecognizeText()
+    {
+        if (_selection.IsEmpty || _ocr is null || IsRecognizing || _drag != DragMode.None || _released) return;
+
+        BgrImage image;
+        try { image = BgrImage.FromBitmap(_shot, _selection); }
+        catch (Exception ex)
+        {
+            Log.Error("copying the selection for text recognition failed", ex);
+            Toast.Show(RecognitionFailedText, error: true);
+            return;
+        }
+
+        var recognition = _recognition = new CancellationTokenSource();
+        _tooltipTimer.Stop();
+        ChangeToolbar(t => t.ShowStatus(RecognizingText));
+        _spinnerTimer.Start();
+        UpdateCursor(PointToClient(Cursor.Position));
+
+        string? text = null;
+        Exception? error = null;
+        try { text = await _ocr.RecognizeAsync(image, recognition.Token); }
+        catch (OperationCanceledException) when (recognition.IsCancellationRequested) { /* Esc or the overlay closed */ }
+        catch (Exception ex) { error = ex; }
+
+        bool cancelled = recognition.IsCancellationRequested;
+        recognition.Dispose();
+        if (cancelled || _released) return; // Esc already gave the overlay back; a closed overlay shows nothing
+        EndRecognition();
+
+        if (error is not null)
+        {
+            Log.Error("text recognition failed", error);
+            Toast.Show(RecognitionFailedText, error: true);
+        }
+        else if (string.IsNullOrWhiteSpace(text)) Toast.Show(NoTextFoundText);
+        else if (CaptureActions.CopyText(text)) Close();
+    }
+
+    /// <summary>Esc while recognizing: the overlay is usable again at once; the running recognition's result is discarded.</summary>
+    void CancelRecognition()
+    {
+        _recognition?.Cancel();
+        EndRecognition();
+    }
+
+    void EndRecognition()
+    {
+        _recognition = null;
+        _spinnerTimer.Stop();
+        ChangeToolbar(t => t.HideStatus());
+        UpdateCursor(PointToClient(Cursor.Position));
     }
 
     /// <summary>The selection cropped from the frozen capture with all annotations burnt in (caller disposes).</summary>

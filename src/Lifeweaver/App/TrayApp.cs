@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Runtime;
 using Lifeweaver.Core;
 using Lifeweaver.Native;
+using Lifeweaver.Ocr;
 using Lifeweaver.UI;
 using Microsoft.Win32;
 
@@ -45,6 +46,8 @@ public sealed class TrayApp : ApplicationContext
     readonly System.Windows.Forms.Timer _iconReAddTimer = new() { Interval = IconReAddDelayMs };
     readonly System.Windows.Forms.Timer _hookRetryTimer = new() { Interval = HookRetryIntervalMs };
     readonly System.Windows.Forms.Timer _trimTimer = new() { Interval = TrimDelayMs };
+    /// <summary>Text recognition, shared by all overlays; its engine loads on first use and unloads when idle.</summary>
+    readonly OcrService _ocr;
     int _hookRetriesLeft = HookRetryAttempts;
     bool _captureWhenMenuClosed;
     IntPtr _iconHandle;
@@ -61,6 +64,8 @@ public sealed class TrayApp : ApplicationContext
             SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
 
         _settings = AppSettings.Load(AppSettings.DefaultPath);
+        _ocr = new OcrService(() => OcrEngine.Load()); // created on the UI thread: EngineReleased comes back here
+        _ocr.EngineReleased += TrimMemory;
 
         _menu = new ContextMenuStrip
         {
@@ -151,7 +156,7 @@ public sealed class TrayApp : ApplicationContext
         try
         {
             var shot = ScreenCapture.CaptureVirtualScreen(out var virtualBounds);
-            overlay = new OverlayForm(shot, virtualBounds, _settings); // owns shot, also if it throws
+            overlay = new OverlayForm(shot, virtualBounds, _settings, _ocr); // owns shot, also if it throws
             overlay.OverlayClosed += () =>
             {
                 if (_overlay == overlay) _overlay = null;
@@ -263,9 +268,10 @@ public sealed class TrayApp : ApplicationContext
     }
 
     /// <summary>
-    /// The app idles in the tray almost all the time: after a capture (or the start-up warm-up) compact the
-    /// managed heap, let finalizers release native leftovers, and drop the working set so idle pages go back to
-    /// the OS. Pages the next hotkey needs fault back in, normally from RAM (the standby list), which is cheap.
+    /// The app idles in the tray almost all the time: after a capture, the start-up warm-up or the unloading of the
+    /// idle OCR engine, compact the managed heap, let finalizers release native leftovers, and drop the working set
+    /// so idle pages go back to the OS. Pages the next hotkey needs fault back in, normally from RAM (the standby
+    /// list), which is cheap.
     /// </summary>
     void TrimMemory()
     {
@@ -446,6 +452,7 @@ public sealed class TrayApp : ApplicationContext
         _hookRetryTimer.Dispose();
         _trimTimer.Dispose();
         _overlay?.Close();
+        _ocr.Dispose();
         _settingsForm?.Close();
         _notifyIcon.Visible = false;
         _notifyIcon.Icon?.Dispose();
