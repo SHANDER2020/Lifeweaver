@@ -239,4 +239,36 @@ public class ToolbarTests
             bar.Paint(g);
         }
     }
+
+    [Fact]
+    public void TextMode_CopyAllBack_WithUkrainianTips()
+    {
+        using var bar = new Toolbar { TextMode = true };
+        bar.Layout(Sel, Monitor, 96);
+        Assert.Equal([new(ToolbarHitKind.TextCopy), new(ToolbarHitKind.TextAll), new ToolbarHit(ToolbarHitKind.TextBack)], Sweep(bar));
+
+        var tips = new List<string?>();
+        int y = bar.Bounds.Y + bar.Bounds.Height / 2;
+        for (int x = bar.Bounds.Left; x < bar.Bounds.Right; x++)
+            if (bar.SetHover(new Point(x, y))) tips.Add(bar.HoverTip);
+        Assert.Equal(["Копіювати (Ctrl+C)", "Копіювати весь текст", "Назад (Esc)"], tips.Where(t => t is not null));
+    }
+
+    [Fact]
+    public void TextMode_SwitchingBack_RestoresTheFullPill_AndForgetsTheHover()
+    {
+        using var bar = Laid();
+        var last = new Point(bar.Bounds.Right - 8, bar.Bounds.Y + bar.Bounds.Height / 2); // "Закрити"
+        bar.SetHover(last);
+        Assert.True(bar.HasHoverTip);
+
+        bar.TextMode = true;
+        bar.Layout(Sel, Monitor, 96);
+        Assert.False(bar.HasHoverTip); // index 13 means nothing among three buttons
+        Assert.True(bar.Bounds.Width < 200);
+
+        bar.TextMode = false;
+        bar.Layout(Sel, Monitor, 96);
+        Assert.Equal(14, Sweep(bar).Count);
+    }
 }

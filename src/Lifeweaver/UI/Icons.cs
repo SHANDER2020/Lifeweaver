@@ -2,7 +2,7 @@ using System.Drawing.Drawing2D;
 
 namespace Lifeweaver.UI;
 
-public enum Glyph { Arrow, Rect, Pen, Text, Marker, Number, Blur, Ocr, Undo, Copy, Save, Close }
+public enum Glyph { Arrow, Rect, Pen, Text, Marker, Number, Blur, Ocr, Undo, Copy, Save, Close, SelectAll, Back }
 
 /// <summary>
 /// Toolbar icons as vector paths on a 24-unit grid (the same grid as the approved SVG mockup), scaled to an
@@ -101,6 +101,17 @@ public static class Icons
                 Polygon(s, (3, 3), (16, 3), (21, 8), (21, 21), (3, 21));
                 Line(s, (7, 3), (7, 8), (15, 8));
                 Line(s, (7, 21), (7, 14), (17, 14), (17, 21));
+                break;
+            case Glyph.SelectAll: // a filled frame around lines of text
+                RoundRect(s, 3.5f, 3.5f, 17, 17, 3);
+                RoundRect(f, 3.5f, 3.5f, 17, 17, 3);
+                Line(s, (8, 9), (16, 9));
+                Line(s, (8, 12.5f), (16, 12.5f));
+                Line(s, (8, 16), (13, 16));
+                break;
+            case Glyph.Back: // arrow to the left
+                Line(s, (10, 6), (4, 12), (10, 18));
+                Line(s, (4, 12), (20, 12));
                 break;
             case Glyph.Close:
                 Line(s, (6, 6), (18, 18));

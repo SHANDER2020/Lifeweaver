@@ -7,7 +7,7 @@ namespace Lifeweaver.UI;
 /// <summary>The active drawing tool. <see cref="Select"/> means no tool: the selection itself is moved and resized.</summary>
 public enum Tool { Select, Arrow, Rect, Pen, Text, Marker, Number, Blur }
 
-public enum ToolbarHitKind { None, Tool, Ocr, Color, Width, Undo, Copy, Save, Close, Swatch }
+public enum ToolbarHitKind { None, Tool, Ocr, Color, Width, Undo, Copy, Save, Close, Swatch, TextCopy, TextAll, TextBack }
 
 /// <summary>What a point on the toolbar hits: a tool button (<see cref="Tool"/>), a palette swatch (<see cref="Swatch"/>), or a command.</summary>
 public readonly record struct ToolbarHit(ToolbarHitKind Kind, Tool Tool = Tool.Select, int Swatch = -1)
@@ -17,7 +17,8 @@ public readonly record struct ToolbarHit(ToolbarHitKind Kind, Tool Tool = Tool.S
 
 /// <summary>
 /// The floating dark "pill" under the selection: tools · text recognition · colour, thickness · undo · copy, save,
-/// close, plus its colour palette popup, own-drawn tooltips and the "recognizing text" status popup. Pure layout/painting/hit-testing in virtual-relative pixels;
+/// close, plus its colour palette popup, own-drawn tooltips and the "recognizing text" status popup. In text mode
+/// (picking recognized words) it shows copy · copy all · back instead. Pure layout/painting/hit-testing in virtual-relative pixels;
 /// the overlay owns input and repaints <see cref="PaintBounds"/> before and after every change.
 /// </summary>
 public sealed class Toolbar : IDisposable
@@ -58,6 +59,15 @@ public sealed class Toolbar : IDisposable
         C(ToolbarHitKind.Close, "Закрити (Esc)", Glyph.Close),
     ];
 
+    /// <summary>The pill in text mode.</summary>
+    static readonly Item?[] TextItems =
+    [
+        C(ToolbarHitKind.TextCopy, "Копіювати (Ctrl+C)", Glyph.Copy),
+        C(ToolbarHitKind.TextAll, "Копіювати весь текст", Glyph.SelectAll),
+        null,
+        C(ToolbarHitKind.TextBack, "Назад (Esc)", Glyph.Back),
+    ];
+
     readonly List<(Rectangle R, Item Item)> _buttons = [];
     readonly List<Rectangle> _separators = [];
     readonly Rectangle[] _swatches = new Rectangle[Theme.Palette.Length];
@@ -67,6 +77,7 @@ public sealed class Toolbar : IDisposable
     int _tipFontDpi;
     int _hover = -1;        // index into _buttons
     int _hoverSwatch = -1;
+    Item?[]? _laidOut;      // the item set _buttons was built from
 
     public Tool Active { get; set; } = Tool.Arrow;
     public Color Color { get; set; } = Theme.DefaultAnnotation;
@@ -75,6 +86,9 @@ public sealed class Toolbar : IDisposable
     public bool CanUndo { get; set; }
 
     public bool Visible { get; private set; }
+    /// <summary>Whether the pill shows the text-mode buttons; takes effect at the next <see cref="Layout"/>.</summary>
+    public bool TextMode { get; set; }
+    Item?[] CurrentItems => TextMode ? TextItems : Items;
     /// <summary>The pill itself.</summary>
     public Rectangle Bounds { get; private set; }
     public bool PaletteOpen { get; private set; }
@@ -115,15 +129,22 @@ public sealed class Toolbar : IDisposable
 
         int border = Scale(BorderPx), padX = Scale(PadXPx), padY = Scale(PadYPx);
         int button = Scale(ButtonPx), gap = Scale(GapPx), separator = Scale(SeparatorPx);
-        int content = Items.Sum(i => i is null ? separator : button) + (Items.Length - 1) * gap;
+        var items = CurrentItems;
+        int content = items.Sum(i => i is null ? separator : button) + (items.Length - 1) * gap;
         var size = new Size(content + 2 * (padX + border), button + 2 * (padY + border));
         Bounds = new Rectangle(ToolbarLayout.Place(sel, size, monitor, Scale(PillGapPx)), size);
 
+        if (items != _laidOut) // another set of buttons: the hovered index means nothing any more
+        {
+            _laidOut = items;
+            _hover = -1;
+            TooltipShown = false;
+        }
         _buttons.Clear();
         _separators.Clear();
         int x = Bounds.X + border + padX, y = Bounds.Y + border + padY;
         int lineH = Scale(SeparatorLinePx), lineW = Math.Max(1, Scale(1));
-        foreach (var item in Items)
+        foreach (var item in items)
         {
             if (item is null)
             {
@@ -144,7 +165,9 @@ public sealed class Toolbar : IDisposable
     {
         int n = Theme.Palette.Length;
         var size = new Size(n * button + (n - 1) * gap + 2 * (padX + border), button + 2 * (padY + border));
-        Rectangle colorButton = _buttons.First(b => b.Item.Hit.Kind == ToolbarHitKind.Color).R;
+        // No colour button in text mode: the palette (never opened there) is anchored on the pill.
+        Rectangle colorButton = _buttons.FirstOrDefault(b => b.Item.Hit.Kind == ToolbarHitKind.Color).R;
+        if (colorButton.IsEmpty) colorButton = Bounds;
         int x = SelectionMath.Clamp(colorButton.X + colorButton.Width / 2 - size.Width / 2, _monitor.Left, _monitor.Right - size.Width);
         int y = AwayFromSelection(size.Height, Scale(PopupGapPx));
         PaletteBounds = new Rectangle(x, y, size.Width, size.Height);

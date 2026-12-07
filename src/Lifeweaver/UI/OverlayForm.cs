@@ -10,12 +10,12 @@ namespace Lifeweaver.UI;
 
 /// <summary>
 /// Full-virtual-screen window showing the frozen capture dimmed, where the user drags out a region and
-/// annotates, copies or saves it, or copies the text in it (OCR). Client coordinates == virtual-relative physical
+/// annotates, copies or saves it, or recognizes the text in it (OCR) and picks the words to copy (text mode). Client coordinates == virtual-relative physical
 /// pixels == bitmap coordinates (the window sits exactly on the virtual screen, AutoScaleMode None, DPI changes ignored).
 /// </summary>
 public sealed class OverlayForm : Form
 {
-    enum DragMode { None, Create, Adjust, Draw }
+    enum DragMode { None, Create, Adjust, Draw, Text }
 
     const int CaretBlinkMs = 530;
     const int TooltipDelayMs = 500;
@@ -23,6 +23,11 @@ public sealed class OverlayForm : Form
     const string RecognizingText = "Розпізнаю текст…";
     const string NoTextFoundText = "Текст не знайдено";
     const string RecognitionFailedText = "✕ Не вдалося розпізнати текст";
+    /// <summary>Extra dimming of the selection outside the words in text mode.</summary>
+    static readonly Color TextModeDim = Color.FromArgb(90, 0, 0, 0);
+    static readonly Color WordSelectedFill = Color.FromArgb(90, 0x4D, 0xA3, 0xFF);
+    static readonly Color WordOutlineDark = Color.FromArgb(150, 0, 0, 0);
+    static readonly Color WordOutlineLight = Color.FromArgb(210, 255, 255, 255);
     const string VcRuntimeMissingText = "✕ Для розпізнавання тексту потрібен Microsoft Visual C++ Redistributable (x64)";
 
     readonly Bitmap _shot;
@@ -52,6 +57,12 @@ public sealed class OverlayForm : Form
     SelectionHandle _dragHandle;
     /// <summary>Set while text recognition runs: all input but Esc (cancel) is ignored meanwhile.</summary>
     CancellationTokenSource? _recognition;
+
+    /// <summary>The last recognition (client coordinates) and the selection it was made for; reused while that stays.</summary>
+    OcrResult? _textResult;
+    Rectangle _textResultFor;
+    /// <summary>Non-null in text mode: the recognized words are shown and picked; the pill offers copy / all / back.</summary>
+    WordSelection? _words;
 
     public event Action? OverlayClosed;
 
@@ -229,6 +240,7 @@ public sealed class OverlayForm : Form
     void SetSelection(Rectangle selection)
     {
         if (selection == _selection) return;
+        if (_textResult is not null && selection != _textResultFor) _textResult = null; // recognized another region
         Rectangle dirty = ChromeBounds(_selection);
         _selection = selection;
         if (!selection.IsEmpty) _dpi = DpiAt(Centre(selection));
@@ -251,6 +263,11 @@ public sealed class OverlayForm : Form
         if (_toolbar.Contains(p) || _toolbar.PaletteOpen)
         {
             ClickToolbar(p);
+            return;
+        }
+        if (_words is not null)
+        {
+            PressWords(p, e.Clicks);
             return;
         }
         if (_tools.IsEditingText)
@@ -300,6 +317,9 @@ public sealed class OverlayForm : Form
             case DragMode.Draw:
                 _tools.Drag(ClampToArea(e.Location));
                 break;
+            case DragMode.Text:
+                DragWords(ClampToArea(e.Location));
+                break;
             default:
                 UpdateHover(e.Location);
                 UpdateCursor(e.Location);
@@ -339,7 +359,8 @@ public sealed class OverlayForm : Form
     void UpdateCursor(Point p)
     {
         Tool tool = _toolbar.Active;
-        Cursor cursor = IsRecognizing ? Cursors.AppStarting : _toolbar.Contains(p) ? Cursors.Default : HitTestSelection(p) switch
+        Cursor cursor = IsRecognizing ? Cursors.AppStarting : _toolbar.Contains(p) ? Cursors.Default
+            : _words is not null ? (_words.Result.WordAt(p) >= 0 ? Cursors.IBeam : Cursors.Default) : HitTestSelection(p) switch
         {
             SelectionHandle.Move when tool == Tool.Text => Cursors.IBeam,
             SelectionHandle.Move when tool != Tool.Select => Cursors.Cross,
@@ -421,6 +442,15 @@ public sealed class OverlayForm : Form
             case ToolbarHitKind.Close:
                 Close();
                 break;
+            case ToolbarHitKind.TextCopy when _words is not null:
+                CopyWords(_words.CopyText);
+                break;
+            case ToolbarHitKind.TextAll when _words is not null:
+                CopyWords(_words.Result.Text);
+                break;
+            case ToolbarHitKind.TextBack:
+                ExitTextMode();
+                break;
         }
     }
 
@@ -473,11 +503,33 @@ public sealed class OverlayForm : Form
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
+        if ((keyData & Keys.KeyCode) == Keys.T && (keyData & Keys.Control) != 0)
+            Log.Write($"overlay: {keyData} (selection {_selection}, recognizing {IsRecognizing}, typing {_tools.IsEditingText}, text mode {_words is not null}, drag {_drag})");
         if (IsRecognizing)
         {
             if (keyData == Keys.Escape) CancelRecognition();
             else if (keyData == (Keys.Alt | Keys.F4)) return base.ProcessCmdKey(ref msg, keyData);
             return true;
+        }
+        if (_words is not null)
+        {
+            switch (keyData)
+            {
+                case Keys.Escape:
+                case Keys.Control | Keys.T:
+                    ExitTextMode();
+                    break;
+                case Keys.Control | Keys.C:
+                case Keys.Enter:
+                    CopyWords(_words.CopyText);
+                    break;
+                case Keys.Control | Keys.A:
+                    ChangeWords(w => w.SelectAll());
+                    break;
+                case Keys.Alt | Keys.F4:
+                    return base.ProcessCmdKey(ref msg, keyData);
+            }
+            return true; // tools, undo, save… do not apply to the words
         }
         if (_tools.IsEditingText)
         {
@@ -571,14 +623,27 @@ public sealed class OverlayForm : Form
 
     /// <summary>
     /// Recognizes the text in the selection of the raw capture (annotations are not part of it) on a background
-    /// thread. Success copies the text and closes the overlay; no text or an error leave it open with a toast.
+    /// thread and enters text mode to pick what to copy. The result is kept for the selection, so going back and
+    /// in again does not recognize anew. No text or an error leave the overlay as it was, with a toast.
     /// </summary>
     async void RecognizeText()
     {
-        if (_selection.IsEmpty || _ocr is null || IsRecognizing || _drag != DragMode.None || _released) return;
+        string? skip = _selection.IsEmpty ? "no selection" : _ocr is null ? "OCR unavailable" : IsRecognizing ? "already recognizing"
+            : _drag != DragMode.None ? $"dragging ({_drag})" : _released ? "overlay closed" : _words is not null ? "already in text mode" : null;
+        if (skip is not null)
+        {
+            Log.Write($"text recognition not started: {skip}");
+            return;
+        }
+        if (_textResult is not null && _textResultFor == _selection)
+        {
+            EnterTextMode();
+            return;
+        }
 
+        Rectangle region = _selection;
         BgrImage image;
-        try { image = BgrImage.FromBitmap(_shot, _selection); }
+        try { image = BgrImage.FromBitmap(_shot, region); }
         catch (Exception ex)
         {
             Log.Error("copying the selection for text recognition failed", ex);
@@ -592,9 +657,9 @@ public sealed class OverlayForm : Form
         _spinnerTimer.Start();
         UpdateCursor(PointToClient(Cursor.Position));
 
-        string? text = null;
+        OcrResult? result = null;
         Exception? error = null;
-        try { text = await _ocr.RecognizeAsync(image, recognition.Token); }
+        try { result = await _ocr!.RecognizeAsync(image, recognition.Token); }
         catch (OperationCanceledException) when (recognition.IsCancellationRequested) { /* Esc or the overlay closed */ }
         catch (Exception ex) { error = ex; }
 
@@ -608,8 +673,13 @@ public sealed class OverlayForm : Form
             Log.Error("text recognition failed", error);
             Toast.Show(error is OcrRuntimeMissingException ? VcRuntimeMissingText : RecognitionFailedText, error: true);
         }
-        else if (string.IsNullOrWhiteSpace(text)) Toast.Show(NoTextFoundText);
-        else if (CaptureActions.CopyText(text)) Close();
+        else if (result is null || result.IsEmpty) Toast.Show(NoTextFoundText);
+        else if (_selection == region) // input is blocked while recognizing, so this always holds
+        {
+            _textResult = result.Offset(region.X, region.Y);
+            _textResultFor = region;
+            EnterTextMode();
+        }
     }
 
     /// <summary>Esc while recognizing: the overlay is usable again at once; the running recognition's result is discarded.</summary>
@@ -625,6 +695,135 @@ public sealed class OverlayForm : Form
         _spinnerTimer.Stop();
         ChangeToolbar(t => t.HideStatus());
         UpdateCursor(PointToClient(Cursor.Position));
+    }
+
+    // ---------------------------------------------------------------- text mode
+
+    void EnterTextMode()
+    {
+        CommitText();
+        _tooltipTimer.Stop();
+        _words = new WordSelection(_textResult!);
+        ChangeToolbar(t =>
+        {
+            t.HideTooltip();
+            t.ClosePalette();
+            t.TextMode = true;
+        });
+        UpdateToolbar();
+        Invalidate(_selection);
+        UpdateCursor(PointToClient(Cursor.Position));
+    }
+
+    /// <summary>"Назад" / Esc: the normal pill again; annotations and the recognized text (for next time) are kept.</summary>
+    void ExitTextMode()
+    {
+        if (_words is null) return;
+        _words = null;
+        if (_drag == DragMode.Text) _drag = DragMode.None;
+        _tooltipTimer.Stop();
+        ChangeToolbar(t =>
+        {
+            t.HideTooltip();
+            t.TextMode = false;
+        });
+        UpdateToolbar();
+        Invalidate(_selection);
+        UpdateCursor(PointToClient(Cursor.Position));
+    }
+
+    /// <summary>A press in text mode: a word, a double-click (its line), Shift (extend) or empty space (clear), then drag.</summary>
+    void PressWords(Point p, int clicks)
+    {
+        OcrResult result = _words!.Result;
+        int hit = result.WordAt(p);
+        if (clicks >= 2 && hit >= 0) ChangeWords(w => w.SelectLine(hit));
+        else if ((ModifierKeys & Keys.Shift) != 0) ChangeWords(w => w.ExtendTo(result.NearestWord(p)));
+        else
+        {
+            ChangeWords(w => { if (hit >= 0) w.Click(hit); else w.Clear(); });
+            _drag = DragMode.Text;
+            _dragStart = p;
+        }
+    }
+
+    /// <summary>Dragging selects from the word nearest the press to the word nearest the pointer, in reading order.</summary>
+    void DragWords(Point p)
+    {
+        OcrResult result = _words!.Result;
+        Size slop = SystemInformation.DragSize;
+        if (_words.IsEmpty && Math.Abs(p.X - _dragStart.X) <= slop.Width / 2 && Math.Abs(p.Y - _dragStart.Y) <= slop.Height / 2) return;
+        ChangeWords(w =>
+        {
+            if (w.IsEmpty) w.Click(result.NearestWord(_dragStart));
+            w.ExtendTo(result.NearestWord(p));
+        });
+    }
+
+    /// <summary>Applies <paramref name="change"/> and repaints just the words whose selected state flipped.</summary>
+    void ChangeWords(Action<WordSelection> change)
+    {
+        var words = _words!;
+        if (words.Result.IsEmpty) return;
+        int first = words.First, last = words.Last;
+        change(words);
+        for (int i = 0; i < words.Result.Words.Count; i++)
+        {
+            bool was = i >= first && i <= last && first >= 0;
+            if (was != words.Contains(i)) Invalidate(WordPaintBounds(words.Result.Words[i].Bounds));
+        }
+    }
+
+    void CopyWords(string text)
+    {
+        if (text.Length > 0 && CaptureActions.CopyText(text)) Close();
+    }
+
+    /// <summary>A word's outline box: a little roomier than the recognized box.</summary>
+    Rectangle WordBox(Rectangle word)
+    {
+        int pad = Math.Max(1, Theme.Scale(2, _dpi));
+        return Rectangle.Inflate(word, pad, pad / 2);
+    }
+
+    /// <summary>Everything painted for a word (box plus its outline strokes).</summary>
+    Rectangle WordPaintBounds(Rectangle word) => Rectangle.Intersect(Rectangle.Inflate(WordBox(word), 3, 3), _selection);
+
+    /// <summary>Text mode: the selection outside the words dimmed a bit more, selected words filled with the accent,
+    /// and every word outlined dark-then-light so it reads on light and dark captures alike.</summary>
+    void PaintWords(Graphics g, WordSelection words, Rectangle clip)
+    {
+        Rectangle area = Rectangle.Intersect(_selection, clip);
+        if (area.IsEmpty) return;
+        var state = g.Save();
+        g.SetClip(area);
+        int radius = Math.Max(2, Theme.Scale(3, _dpi));
+        var visible = new List<(int Index, Rectangle Box)>();
+        for (int i = 0; i < words.Result.Words.Count; i++)
+        {
+            Rectangle box = WordBox(words.Result.Words[i].Bounds);
+            if (Rectangle.Inflate(box, 3, 3).IntersectsWith(area)) visible.Add((i, box));
+        }
+
+        using (var dimmed = new Region(area))
+        {
+            foreach (var (_, box) in visible) dimmed.Exclude(box);
+            using var dim = new SolidBrush(TextModeDim);
+            g.FillRegion(dim, dimmed);
+        }
+
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        using var fill = new SolidBrush(WordSelectedFill);
+        using var dark = new Pen(WordOutlineDark, 3f);
+        using var light = new Pen(WordOutlineLight, 1f);
+        foreach (var (i, box) in visible)
+        {
+            using var path = Theme.RoundedRect(box, radius);
+            if (words.Contains(i)) g.FillPath(fill, path);
+            g.DrawPath(dark, path);
+            g.DrawPath(light, path);
+        }
+        g.Restore(state);
     }
 
     /// <summary>The selection cropped from the frozen capture with all annotations burnt in (caller disposes).</summary>
@@ -645,7 +844,7 @@ public sealed class OverlayForm : Form
     }
 
     /// <summary>Layers, bottom to top: dimmed capture, undimmed capture + annotations inside the selection,
-    /// annotation preview and text editor, selection chrome (border, handles, size label), toolbar.</summary>
+    /// annotation preview and text editor, recognized words (text mode), selection chrome (border, handles, size label), toolbar.</summary>
     void PaintScene(Graphics g, Rectangle clip)
     {
         g.CompositingMode = CompositingMode.SourceCopy;
@@ -661,6 +860,7 @@ public sealed class OverlayForm : Form
 
         PaintAnnotations(g);
         _tools.Paint(g, _selection);
+        if (_words is not null) PaintWords(g, _words, clip);
         PaintSelectionChrome(g);
         _toolbar.Paint(g);
     }
