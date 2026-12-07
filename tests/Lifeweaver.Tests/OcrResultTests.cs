@@ -175,4 +175,27 @@ public class OcrResultTests
         Rectangle[] boxes = [new(100, 0, 50, 20), new(0, 40, 50, 20), new(0, 2, 50, 20)];
         Assert.Equal([[2, 0], [1]], Layout.OrderLines(boxes));
     }
+
+    [Fact]
+    public void SeparateLines_StackedOverlappingLines_MeetInTheMiddle_ColumnsUntouched()
+    {
+        Rectangle[] lines =
+        [
+            new(0, 0, 100, 24),    // overlaps the next line by 6 px
+            new(10, 18, 80, 24),
+            new(200, 10, 80, 24),  // a column beside them: no horizontal overlap
+            new(0, 60, 100, 20),   // apart from the rest
+        ];
+        Assert.Equal([(0, 21), (21, 42), (10, 34), (60, 80)], OcrEngine.SeparateLines(lines));
+    }
+
+    [Fact]
+    public void BuildResult_AdjacentLines_NeverOverlap()
+    {
+        Rectangle[] boxes = [new(0, 0, 100, 24), new(0, 18, 100, 24)];
+        var r = OcrEngine.BuildResult(boxes, [new LineResult("upper", 1f), new LineResult("lower", 1f)]);
+        Assert.Equal(r.Words[0].Bounds.Bottom, r.Words[1].Bounds.Top);
+        Assert.Equal(1, r.WordAt(new Point(50, 22)));
+        Assert.Equal(0, r.WordAt(new Point(50, 20)));
+    }
 }

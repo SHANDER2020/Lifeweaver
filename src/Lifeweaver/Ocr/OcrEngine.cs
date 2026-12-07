@@ -133,12 +133,15 @@ public sealed class OcrEngine : IOcrEngine
     public static OcrResult BuildResult(IReadOnlyList<Rectangle> boxes, IReadOnlyList<LineResult> read)
     {
         var kept = Enumerable.Range(0, boxes.Count).Where(i => !string.IsNullOrWhiteSpace(read[i].Text)).ToList();
+        var lines = Layout.OrderLines(kept.Select(i => boxes[i]).ToList()).Select(l => l.Select(k => kept[k]).ToList()).ToList();
+        var spans = SeparateLines(lines.Select(l => Rectangle.FromLTRB(
+            l.Min(i => boxes[i].Left), l.Min(i => boxes[i].Top), l.Max(i => boxes[i].Right), l.Max(i => boxes[i].Bottom))).ToList());
         var words = new List<OcrWord>();
         int lineNo = 0;
-        foreach (var line in Layout.OrderLines(kept.Select(i => boxes[i]).ToList()))
+        for (int n = 0; n < lines.Count; n++)
         {
-            var members = line.Select(k => kept[k]).ToList();
-            int top = members.Min(i => boxes[i].Top), bottom = members.Max(i => boxes[i].Bottom);
+            var members = lines[n];
+            var (top, bottom) = spans[n];
             var split = members.SelectMany(i => WordBoxes.Split(read[i], boxes[i].X, boxes[i].Width)).ToList();
             if (split.Count == 0) continue;
             // ScriptFix maps character for character and keeps the spaces, so the fixed line splits into the same words.
@@ -151,6 +154,29 @@ public sealed class OcrEngine : IOcrEngine
             lineNo++;
         }
         return new OcrResult(words);
+    }
+
+    /// <summary>
+    /// The vertical span of every line box, cut back so that lines stacked over each other (overlapping
+    /// horizontally) never overlap vertically: where two do, both end at the middle of their overlap.
+    /// Lines side by side (columns) keep their spans.
+    /// </summary>
+    public static List<(int Top, int Bottom)> SeparateLines(IReadOnlyList<Rectangle> lines)
+    {
+        var spans = lines.Select(l => (Top: l.Top, Bottom: l.Bottom)).ToList();
+        for (int a = 0; a < lines.Count; a++)
+            for (int b = 0; b < lines.Count; b++)
+            {
+                Rectangle upper = lines[a], lower = lines[b];
+                if (a == b || upper.Left >= lower.Right || lower.Left >= upper.Right) continue; // not stacked
+                if (upper.Top + upper.Bottom > lower.Top + lower.Bottom || upper.Top + upper.Bottom == lower.Top + lower.Bottom && a > b) continue;
+                if (upper.Bottom <= lower.Top) continue; // already apart
+                int middle = (upper.Bottom + lower.Top) / 2;
+                spans[a] = (spans[a].Top, Math.Min(spans[a].Bottom, middle));
+                spans[b] = (Math.Max(spans[b].Top, middle), spans[b].Bottom);
+            }
+        // A line squeezed from both sides keeps at least one pixel.
+        return spans.Select(s => (s.Top, Math.Max(s.Bottom, s.Top + 1))).ToList();
     }
 
     public void Dispose()

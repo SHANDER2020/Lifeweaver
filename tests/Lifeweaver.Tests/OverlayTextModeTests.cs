@@ -50,9 +50,10 @@ public class OverlayTextModeTests
         if (failure is not null) throw new Xunit.Sdk.XunitException(failure.ToString());
     }
 
-    static bool Key(OverlayForm form, Keys keys)
+    static bool Key(OverlayForm form, Keys keys, bool repeat = false)
     {
-        var args = new object[] { Message.Create(IntPtr.Zero, 0x0100 /* WM_KEYDOWN */, IntPtr.Zero, IntPtr.Zero), keys };
+        IntPtr lParam = repeat ? (IntPtr)(1 << 30) : IntPtr.Zero; // bit 30: the key was already down
+        var args = new object[] { Message.Create(IntPtr.Zero, 0x0100 /* WM_KEYDOWN */, IntPtr.Zero, lParam), keys };
         return (bool)typeof(OverlayForm).GetMethod("ProcessCmdKey", Private)!.Invoke(form, args)!;
     }
 
@@ -106,6 +107,15 @@ public class OverlayTextModeTests
             Assert.Equal(1, engine.Calls);
 
             Assert.True(Key(form, Keys.Control | Keys.T)); // Ctrl+T toggles back as well
+            Assert.Null(Field<WordSelection?>(form, "_words"));
+
+            Assert.True(Key(form, Keys.Control | Keys.T, repeat: true)); // holding Ctrl+T: repeats change nothing
+            Assert.Null(Field<WordSelection?>(form, "_words"));
+            Assert.True(Key(form, Keys.Control | Keys.T));
+            Assert.True(Key(form, Keys.Control | Keys.T, repeat: true));
+            Assert.True(Key(form, Keys.Escape, repeat: true)); // a held Esc neither leaves text mode nor closes
+            Assert.NotNull(Field<WordSelection?>(form, "_words"));
+            Assert.True(Key(form, Keys.Escape));
             Assert.Null(Field<WordSelection?>(form, "_words"));
 
             typeof(OverlayForm).GetMethod("SetSelection", Private)!.Invoke(form, [new Rectangle(40, 30, 101, 60)]);
