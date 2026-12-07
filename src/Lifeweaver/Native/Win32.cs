@@ -41,6 +41,13 @@ internal static class Win32
     [DllImport("kernel32.dll")]
     public static extern uint GetCurrentThreadId();
 
+    // --- DLL loading ---
+    public const uint LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR = 0x00000100;
+    public const uint LOAD_LIBRARY_SEARCH_SYSTEM32 = 0x00000800;
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern IntPtr LoadLibraryExW(string lpLibFileName, IntPtr hFile, uint dwFlags);
+
     // --- Message loop / timers ---
     public const uint WM_QUIT = 0x0012, WM_TIMER = 0x0113, WM_APP = 0x8000;
     public const uint PM_NOREMOVE = 0x0000;

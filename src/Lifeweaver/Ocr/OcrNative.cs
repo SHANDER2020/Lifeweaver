@@ -1,6 +1,8 @@
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.ComponentModel;
 using System.Security.Cryptography;
+using Lifeweaver.Native;
 using Microsoft.ML.OnnxRuntime;
 
 namespace Lifeweaver.Ocr;
@@ -15,6 +17,10 @@ public static class OcrNative
 {
     public const string FileName = "onnxruntime.dll";
     const string LibraryName = "onnxruntime";
+
+    /// <summary>The Visual C++ 2015–2022 (x64) runtime DLLs onnxruntime.dll imports. Not redistributed with the app:
+    /// they must be installed in System32 (Microsoft Visual C++ Redistributable).</summary>
+    public static readonly string[] RuntimeDependencies = ["MSVCP140.dll", "MSVCP140_1.dll", "VCRUNTIME140.dll", "VCRUNTIME140_1.dll"];
 
     static readonly object Gate = new();
     static bool _resolverSet;
@@ -59,13 +65,26 @@ public static class OcrNative
                 return;
             }
 
+            var missing = MissingDependencies(Environment.SystemDirectory, File.Exists);
+            if (missing.Count > 0) throw new OcrRuntimeMissingException(missing);
+
             SetResolver();
             // The verified file stays open, denying writers, until it is loaded: nothing can swap it in between.
+            // Its imports (the VC++ runtime) are searched only in its own folder and System32, never in the current
+            // directory or PATH, where a user-writable folder could plant a DLL into this (maybe elevated) process.
             using (OpenVerified(path, embedded()))
-                _handle = NativeLibrary.Load(path);
+            {
+                IntPtr handle = Win32.LoadLibraryExW(path, IntPtr.Zero, Win32.LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | Win32.LOAD_LIBRARY_SEARCH_SYSTEM32);
+                if (handle == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error(), $"Loading {path} failed.");
+                _handle = handle;
+            }
             _loadedPath = path;
         }
     }
+
+    /// <summary>Which of <see cref="RuntimeDependencies"/> are not in <paramref name="systemDirectory"/>.</summary>
+    public static IReadOnlyList<string> MissingDependencies(string systemDirectory, Func<string, bool> fileExists) =>
+        RuntimeDependencies.Where(d => !fileExists(Path.Combine(systemDirectory, d))).ToList();
 
     /// <summary>
     /// The file at <paramref name="path"/> opened read-only with writes denied, once its SHA-256 equals that of

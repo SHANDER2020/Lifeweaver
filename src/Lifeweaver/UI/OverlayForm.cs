@@ -23,6 +23,7 @@ public sealed class OverlayForm : Form
     const string RecognizingText = "Розпізнаю текст…";
     const string NoTextFoundText = "Текст не знайдено";
     const string RecognitionFailedText = "✕ Не вдалося розпізнати текст";
+    const string VcRuntimeMissingText = "✕ Для розпізнавання тексту потрібен Microsoft Visual C++ Redistributable (x64)";
 
     readonly Bitmap _shot;
     readonly Bitmap _dimmed;
@@ -605,7 +606,7 @@ public sealed class OverlayForm : Form
         if (error is not null)
         {
             Log.Error("text recognition failed", error);
-            Toast.Show(RecognitionFailedText, error: true);
+            Toast.Show(error is OcrRuntimeMissingException ? VcRuntimeMissingText : RecognitionFailedText, error: true);
         }
         else if (string.IsNullOrWhiteSpace(text)) Toast.Show(NoTextFoundText);
         else if (CaptureActions.CopyText(text)) Close();

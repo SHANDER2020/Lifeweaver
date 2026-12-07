@@ -87,6 +87,8 @@
   `C:\Program Files\Lifeweaver\ocr`, у портативній — у `%LOCALAPPDATA%\Lifeweaver\ocr`. Перед кожним
   завантаженням файл звіряється з вбудованою копією (SHA-256). Якщо програма запущена від адміністратора
   не з `Program Files`, розпізнавання вимкнене з міркувань безпеки.
+- Потрібен [Microsoft Visual C++ Redistributable (x64)](https://aka.ms/vs/17/release/vc_redist.x64.exe)
+  (на більшості комп'ютерів він уже є); якщо його немає, програма про це повідомить.
 
 Розпізнавання — моделі PaddleOCR PP-OCRv5 (див. [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)).
 

@@ -44,6 +44,19 @@ public class OcrNativeTests : IDisposable
     public void IsUnder(string path, string folder, bool expected) => Assert.Equal(expected, OcrNative.IsUnder(path, folder));
 
     [Fact]
+    public void MissingDependencies_ListsOnlyAbsentVcRuntimeDlls()
+    {
+        var present = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { @"C:\Windows\System32\MSVCP140.dll", @"C:\Windows\System32\VCRUNTIME140.dll" };
+        Assert.Equal(["MSVCP140_1.dll", "VCRUNTIME140_1.dll"], OcrNative.MissingDependencies(@"C:\Windows\System32", present.Contains));
+        Assert.Empty(OcrNative.MissingDependencies(@"C:\Windows\System32", _ => true));
+        Assert.Equal(OcrNative.RuntimeDependencies, OcrNative.MissingDependencies(@"C:\Windows\System32", _ => false));
+    }
+
+    [Fact]
+    public void MissingDependencies_ThisMachine_HasTheRuntime() => // the end-to-end test relies on it
+        Assert.Empty(OcrNative.MissingDependencies(Environment.SystemDirectory, File.Exists));
+
+    [Fact]
     public void OpenVerified_Missing_WritesTheFile()
     {
         string path = Path.Combine(_dir, "lib.dll");
