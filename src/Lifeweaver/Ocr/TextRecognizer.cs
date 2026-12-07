@@ -3,8 +3,12 @@ using Microsoft.ML.OnnxRuntime;
 
 namespace Lifeweaver.Ocr;
 
-/// <summary>One recognized line crop: the text and the mean probability of its emitted characters.</summary>
-public readonly record struct LineResult(string Text, float Confidence);
+/// <summary>
+/// One recognized line crop: the text and the mean probability of its emitted characters. <paramref name="Spans"/>
+/// holds, per character of <paramref name="Text"/>, the first and last CTC time step of its run, out of
+/// <paramref name="StepCount"/> steps across the crop's width (null when unknown); word boxes come from them.
+/// </summary>
+public readonly record struct LineResult(string Text, float Confidence, IReadOnlyList<(int Start, int End)>? Spans = null, int StepCount = 0);
 
 /// <summary>
 /// PP-OCRv5 CTC line recognizer for one script family. Input [1, 3, 48, W]: the crop scaled to height 48 (aspect
@@ -77,12 +81,13 @@ public sealed class TextRecognizer : IDisposable
 
     /// <summary>
     /// Greedy CTC: the best class per time step; repeats collapse and blanks (class 0) separate them. Confidence is
-    /// the mean best probability over the emitted characters (0 when nothing was emitted). The text is trimmed.
+    /// the mean best probability over the emitted characters (0 when nothing was emitted). The text is trimmed; each
+    /// remaining character keeps the time steps its run covered.
     /// </summary>
     public static LineResult CtcDecode(ReadOnlySpan<float> probs, int steps, int classes, IReadOnlyList<string> table)
     {
-        var text = new StringBuilder();
-        int previous = -1, emitted = 0;
+        var symbols = new List<(string Symbol, int Start, int End)>();
+        int previous = -1;
         double sum = 0;
         for (int t = 0; t < steps; t++)
         {
@@ -92,13 +97,25 @@ public sealed class TextRecognizer : IDisposable
                 if (row[c] > row[best]) best = c;
             if (best != 0 && best != previous)
             {
-                text.Append(table[best]);
+                symbols.Add((table[best], t, t));
                 sum += row[best];
-                emitted++;
             }
+            else if (best != 0) symbols[^1] = symbols[^1] with { End = t }; // the run goes on
             previous = best;
         }
-        return new LineResult(text.ToString().Trim(), emitted > 0 ? (float)(sum / emitted) : 0f);
+        float confidence = symbols.Count > 0 ? (float)(sum / symbols.Count) : 0f;
+
+        int first = 0, last = symbols.Count;
+        while (first < last && string.IsNullOrWhiteSpace(symbols[first].Symbol)) first++;
+        while (last > first && string.IsNullOrWhiteSpace(symbols[last - 1].Symbol)) last--;
+        var text = new StringBuilder();
+        var spans = new List<(int, int)>();
+        for (int i = first; i < last; i++)
+        {
+            text.Append(symbols[i].Symbol);
+            foreach (char _ in symbols[i].Symbol) spans.Add((symbols[i].Start, symbols[i].End));
+        }
+        return new LineResult(text.ToString(), confidence, spans, steps);
     }
 
     public void Dispose()

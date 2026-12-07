@@ -40,10 +40,10 @@ public sealed class OcrService : IDisposable
     /// discarded; a recognition already running stops at its next step). Engine load failures and recognition errors
     /// surface as the task's exception; the next request tries to load again.
     /// </summary>
-    public Task<string> RecognizeAsync(BgrImage image, CancellationToken cancel = default) =>
+    public Task<OcrResult> RecognizeAsync(BgrImage image, CancellationToken cancel = default) =>
         Task.Run(() => Recognize(image, cancel), cancel);
 
-    string Recognize(BgrImage image, CancellationToken cancel)
+    OcrResult Recognize(BgrImage image, CancellationToken cancel)
     {
         _gate.Wait(cancel);
         try

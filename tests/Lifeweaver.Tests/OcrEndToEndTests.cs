@@ -30,13 +30,29 @@ public class OcrEndToEndTests(ITestOutputHelper output)
         var image = BgrImage.FromBitmap(bitmap);
 
         using var engine = OcrEngine.Load(NativeDirectory);
-        string text = engine.Recognize(image);
+        OcrResult result = engine.Recognize(image);
+        string text = result.Text;
 
         string expected = Normalize(string.Join("\n", Lines)), actual = Normalize(text);
         double cer = (double)Levenshtein(expected, actual) / expected.Length;
         output.WriteLine($"CER {cer:P2}\n{text}");
         Assert.True(cer <= 0.05, $"CER {cer:P1}; recognized:\n{text}");
         Assert.Equal(Lines.Length, text.Split("\r\n").Length);
+
+        // Word boxes: inside the image, one per space-separated word, lines top to bottom, words left to right.
+        var area = new Rectangle(0, 0, image.Width, image.Height);
+        Assert.Equal(text.Split(["\r\n", " "], StringSplitOptions.None).Length, result.Words.Count);
+        for (int i = 0; i < result.Words.Count; i++)
+        {
+            var w = result.Words[i];
+            Assert.True(area.Contains(w.Bounds) && w.Bounds.Width > 0 && w.Bounds.Height > 0, $"{w}");
+            if (i == 0) continue;
+            var prev = result.Words[i - 1];
+            if (prev.Line == w.Line) Assert.True(prev.Bounds.Right <= w.Bounds.Left + 2, $"{prev} / {w}");
+            else Assert.True(prev.Bounds.Bottom <= w.Bounds.Top + 2, $"{prev} / {w}");
+        }
+        // The first word of the first line sits around where "Відкрий" was drawn.
+        Assert.InRange(result.Words[0].Bounds.Left, 0, 24);
 
         // The only onnxruntime.dll in the process is the extracted one (never System32's older copy).
         using var self = Process.GetCurrentProcess();
@@ -53,7 +69,7 @@ public class OcrEndToEndTests(ITestOutputHelper output)
         using (var g = Graphics.FromImage(bitmap)) g.Clear(Color.White);
 
         using var engine = OcrEngine.Load(NativeDirectory);
-        Assert.Equal("", engine.Recognize(BgrImage.FromBitmap(bitmap)));
+        Assert.True(engine.Recognize(BgrImage.FromBitmap(bitmap)).IsEmpty);
     }
 
     /// <summary>Dark-on-light Segoe UI at 16 px with ClearType, like ordinary UI text.</summary>

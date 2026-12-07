@@ -14,7 +14,7 @@ public class OcrServiceTests
         public bool Disposed;
         public readonly ManualResetEventSlim Started = new();
 
-        public string Recognize(BgrImage image, CancellationToken cancel = default)
+        public OcrResult Recognize(BgrImage image, CancellationToken cancel = default)
         {
             int now = Interlocked.Increment(ref _running);
             InterlockedMax(ref MaxConcurrent, now);
@@ -24,7 +24,7 @@ public class OcrServiceTests
                 Started.Set();
                 if (delayMs > 0) Thread.Sleep(delayMs);
                 cancel.ThrowIfCancellationRequested();
-                return result?.Invoke() ?? "text";
+                return new OcrResult([new OcrWord(result?.Invoke() ?? "text", new Rectangle(0, 0, 4, 4), 0)]);
             }
             finally { Interlocked.Decrement(ref _running); }
         }
@@ -47,8 +47,8 @@ public class OcrServiceTests
         Assert.False(service.IsLoaded);
         Assert.Equal(0, created);
 
-        Assert.Equal("text", await service.RecognizeAsync(Image));
-        Assert.Equal("text", await service.RecognizeAsync(Image));
+        Assert.Equal("text", (await service.RecognizeAsync(Image)).Text);
+        Assert.Equal("text", (await service.RecognizeAsync(Image)).Text);
         Assert.Equal(1, created);
         Assert.Equal(2, engine.Calls);
         Assert.True(service.IsLoaded);
@@ -105,7 +105,7 @@ public class OcrServiceTests
         var task = service.RecognizeAsync(Image, cancel.Token);
         cancel.CancelAfter(50);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task);
-        Assert.Equal("text", await service.RecognizeAsync(Image));
+        Assert.Equal("text", (await service.RecognizeAsync(Image)).Text);
     }
 
     [Fact]
@@ -114,7 +114,7 @@ public class OcrServiceTests
         int attempts = 0;
         using var service = new OcrService(() => ++attempts == 1 ? throw new DllNotFoundException("nope") : new FakeEngine(), TimeSpan.FromMinutes(5));
         await Assert.ThrowsAsync<DllNotFoundException>(() => service.RecognizeAsync(Image));
-        Assert.Equal("text", await service.RecognizeAsync(Image));
+        Assert.Equal("text", (await service.RecognizeAsync(Image)).Text);
         Assert.Equal(2, attempts);
     }
 
@@ -147,7 +147,7 @@ public class OcrServiceTests
         Assert.True(engine.Started.Wait(TimeSpan.FromSeconds(10)));
         service.Dispose();
         Assert.False(engine.Disposed);
-        Assert.Equal("text", await task);
+        Assert.Equal("text", (await task).Text);
         Assert.True(engine.Disposed);
     }
 }

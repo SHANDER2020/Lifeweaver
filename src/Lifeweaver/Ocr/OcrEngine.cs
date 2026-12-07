@@ -8,8 +8,8 @@ namespace Lifeweaver.Ocr;
 /// <summary>Turns an image into text. Not thread-safe: <see cref="OcrService"/> serialises the calls.</summary>
 public interface IOcrEngine : IDisposable
 {
-    /// <summary>The text in <paramref name="image"/>, lines in reading order joined by CRLF; empty if there is none.</summary>
-    string Recognize(BgrImage image, CancellationToken cancel = default);
+    /// <summary>The words in <paramref name="image"/> with their boxes, in reading order; empty if there are none.</summary>
+    OcrResult Recognize(BgrImage image, CancellationToken cancel = default);
 }
 
 /// <summary>
@@ -100,13 +100,13 @@ public sealed class OcrEngine : IOcrEngine
         return bytes;
     }
 
-    public string Recognize(BgrImage image, CancellationToken cancel = default)
+    public OcrResult Recognize(BgrImage image, CancellationToken cancel = default)
     {
         var boxes = _detector.Detect(image, cancel);
         var crops = boxes.Select(image.Crop).ToList();
         // Per model, the result for each box once that model has read it.
         var results = new Dictionary<string, LineResult?[]>();
-        var texts = new string[boxes.Count];
+        var read = new LineResult[boxes.Count];
 
         foreach (var row in Layout.GroupRows(Enumerable.Range(0, boxes.Count), i => boxes[i]))
         {
@@ -115,17 +115,42 @@ public sealed class OcrEngine : IOcrEngine
                 if (!_recognizers.TryGetValue(model, out var recognizer)) return null;
                 if (!results.TryGetValue(model, out var byBox)) results[model] = byBox = new LineResult?[boxes.Count];
                 var todo = row.Where(i => byBox[i] is null).ToList();
-                var read = recognizer.Recognize(todo.Select(i => crops[i]).ToList(), cancel);
-                for (int k = 0; k < todo.Count; k++) byBox[todo[k]] = read[k];
+                var lines = recognizer.Recognize(todo.Select(i => crops[i]).ToList(), cancel);
+                for (int k = 0; k < todo.Count; k++) byBox[todo[k]] = lines[k];
                 return row.Select(i => byBox[i]!.Value).ToList();
             }
 
             string chosen = ScriptPolicy.DecideRow(row.Select(i => boxes[i]).ToList(), Read);
-            foreach (int i in row) texts[i] = results[chosen][i]!.Value.Text;
+            foreach (int i in row) read[i] = results[chosen][i]!.Value;
         }
+        return BuildResult(boxes, read);
+    }
 
-        var lines = Layout.BuildLines(boxes.Select((b, i) => (b, texts[i])));
-        return string.Join("\r\n", lines.Select(ScriptFix.FixLine));
+    /// <summary>
+    /// Words in reading order from the boxes and what was read in them: boxes ordered by <see cref="Layout"/>, split
+    /// into words at spaces (<see cref="WordBoxes"/>), words as tall as their line, look-alikes fixed per line.
+    /// </summary>
+    public static OcrResult BuildResult(IReadOnlyList<Rectangle> boxes, IReadOnlyList<LineResult> read)
+    {
+        var kept = Enumerable.Range(0, boxes.Count).Where(i => !string.IsNullOrWhiteSpace(read[i].Text)).ToList();
+        var words = new List<OcrWord>();
+        int lineNo = 0;
+        foreach (var line in Layout.OrderLines(kept.Select(i => boxes[i]).ToList()))
+        {
+            var members = line.Select(k => kept[k]).ToList();
+            int top = members.Min(i => boxes[i].Top), bottom = members.Max(i => boxes[i].Bottom);
+            var split = members.SelectMany(i => WordBoxes.Split(read[i], boxes[i].X, boxes[i].Width)).ToList();
+            if (split.Count == 0) continue;
+            // ScriptFix maps character for character and keeps the spaces, so the fixed line splits into the same words.
+            string[] fixedWords = ScriptFix.FixLine(string.Join(" ", split.Select(w => w.Text))).Split(' ');
+            for (int k = 0; k < split.Count; k++)
+            {
+                string text = fixedWords.Length == split.Count ? fixedWords[k] : split[k].Text;
+                words.Add(new OcrWord(text, Rectangle.FromLTRB(split[k].Left, top, split[k].Right, bottom), lineNo));
+            }
+            lineNo++;
+        }
+        return new OcrResult(words);
     }
 
     public void Dispose()

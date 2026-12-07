@@ -13,8 +13,17 @@ public static class Layout
     public static List<string> BuildLines(IEnumerable<(Rectangle Box, string Text)> items)
     {
         var list = items.Where(i => !string.IsNullOrWhiteSpace(i.Text)).ToList();
-        var lines = new List<string>();
-        Split(list, lines, 0);
+        return OrderLines(list.Select(i => i.Box).ToList())
+            .Select(line => string.Join(" ", line.Select(i => list[i].Text)))
+            .ToList();
+    }
+
+    /// <summary>Reading order of <paramref name="boxes"/>: lines top to bottom (block by block), each line the
+    /// indices of its boxes left to right.</summary>
+    public static List<List<int>> OrderLines(IReadOnlyList<Rectangle> boxes)
+    {
+        var lines = new List<List<int>>();
+        Split(boxes, Enumerable.Range(0, boxes.Count).ToList(), lines, 0);
         return lines;
     }
 
@@ -35,44 +44,44 @@ public static class Layout
 
     static int Overlap(Rectangle a, Rectangle b) => Math.Min(a.Bottom, b.Bottom) - Math.Max(a.Top, b.Top);
 
-    static void Split(List<(Rectangle Box, string Text)> items, List<string> output, int depth)
+    static void Split(IReadOnlyList<Rectangle> boxes, List<int> items, List<List<int>> output, int depth)
     {
         if (items.Count == 0) return;
         if (items.Count == 1 || depth > MaxDepth)
         {
-            EmitRows(items, output);
+            EmitRows(boxes, items, output);
             return;
         }
-        var heights = items.Select(i => i.Box.Height).Order().ToList();
+        var heights = items.Select(i => boxes[i].Height).Order().ToList();
         float median = heights[heights.Count / 2];
 
-        var (gx, gw) = WidestGap(items.Select(i => (i.Box.Left, i.Box.Right)));
+        var (gx, gw) = WidestGap(items.Select(i => (boxes[i].Left, boxes[i].Right)));
         if (gw >= 1.2f * median)
         {
-            var left = items.Where(i => i.Box.Right <= gx).ToList();
-            var right = items.Where(i => i.Box.Left >= gx).ToList();
-            if (!RowAligned(left, right))
+            var left = items.Where(i => boxes[i].Right <= gx).ToList();
+            var right = items.Where(i => boxes[i].Left >= gx).ToList();
+            if (!RowAligned(left.Select(i => boxes[i]).ToList(), right.Select(i => boxes[i]).ToList()))
             {
-                Split(left, output, depth + 1);
-                Split(right, output, depth + 1);
+                Split(boxes, left, output, depth + 1);
+                Split(boxes, right, output, depth + 1);
                 return;
             }
         }
-        var (gy, gh) = WidestGap(items.Select(i => (i.Box.Top, i.Box.Bottom)));
+        var (gy, gh) = WidestGap(items.Select(i => (boxes[i].Top, boxes[i].Bottom)));
         if (gh > 0.25f * median)
         {
-            Split(items.Where(i => i.Box.Bottom <= gy).ToList(), output, depth + 1);
-            Split(items.Where(i => i.Box.Top >= gy).ToList(), output, depth + 1);
+            Split(boxes, items.Where(i => boxes[i].Bottom <= gy).ToList(), output, depth + 1);
+            Split(boxes, items.Where(i => boxes[i].Top >= gy).ToList(), output, depth + 1);
             return;
         }
-        EmitRows(items, output);
+        EmitRows(boxes, items, output);
     }
 
     /// <summary>Whether most boxes of the smaller side have a box on the other side at the same height (table-like rows).</summary>
-    static bool RowAligned(List<(Rectangle Box, string Text)> a, List<(Rectangle Box, string Text)> b)
+    static bool RowAligned(List<Rectangle> a, List<Rectangle> b)
     {
         var (small, big) = a.Count <= b.Count ? (a, b) : (b, a);
-        int aligned = small.Count(s => big.Any(o => Math.Abs(CentreY(o.Box) - CentreY(s.Box)) < 0.35f * Math.Min(o.Box.Height, s.Box.Height)));
+        int aligned = small.Count(s => big.Any(o => Math.Abs(CentreY(o) - CentreY(s)) < 0.35f * Math.Min(o.Height, s.Height)));
         return aligned >= 0.6f * small.Count && aligned >= 0.6f * Math.Min(big.Count, small.Count * 1.5f);
     }
 
@@ -95,9 +104,9 @@ public static class Layout
         return (bestAt, bestWidth);
     }
 
-    static void EmitRows(List<(Rectangle Box, string Text)> items, List<string> output)
+    static void EmitRows(IReadOnlyList<Rectangle> boxes, List<int> items, List<List<int>> output)
     {
-        foreach (var row in GroupRows(items, i => i.Box))
-            output.Add(string.Join(" ", row.OrderBy(i => i.Box.Left).Select(i => i.Text)));
+        foreach (var row in GroupRows(items, i => boxes[i]))
+            output.Add(row.OrderBy(i => boxes[i].Left).ToList());
     }
 }
