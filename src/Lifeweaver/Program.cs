@@ -36,6 +36,7 @@ static class Program
         }
 
         if (!TryAcquireSingleInstance(out var mutex)) return;
+        if (Installer.IsRunningFromInstallPath()) Installer.CleanUpLeftovers(); // the exe an update replaced
 
         var settings = AppSettings.Load(AppSettings.DefaultPath);
         if (InstallFlow.OnStart(Installer.IsRunningFromInstallPath(), IsTaskRegisteredSafe(),

@@ -16,6 +16,8 @@ public static class Installer
     const string ProcessName = "Lifeweaver";
     const int SchtasksTimeoutMs = 30_000;
     const int KillTimeoutMs = 5_000;
+    static readonly TimeSpan ReplaceTimeout = TimeSpan.FromSeconds(10);
+    static readonly TimeSpan ReplaceRetryDelay = TimeSpan.FromMilliseconds(250);
 
     /// <summary>
     /// <c>%ProgramFiles%\Lifeweaver\Lifeweaver.exe</c>. The logon task runs this exe elevated, so it must live
@@ -26,23 +28,149 @@ public static class Installer
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Lifeweaver", "Lifeweaver.exe");
 
     /// <summary>
-    /// Elevated: stops the other Lifeweaver instances of this session (so the installed file is not locked and
-    /// the task's fresh instance does not exit on the single-instance mutex), copies the running (single-file)
-    /// exe to <see cref="InstallPath"/> unless it already runs from there, registers the task for the current
-    /// account and, if <paramref name="startNow"/>, starts it.
+    /// Elevated: ends the logon task's instance and stops the other Lifeweaver instances of this session (so the
+    /// installed file is not locked and the task's fresh instance does not exit on the single-instance mutex),
+    /// puts the running (single-file) exe at <see cref="InstallPath"/> unless it already runs from there (see
+    /// <see cref="ReplaceFile"/>), registers the task for the current account and, if <paramref name="startNow"/>,
+    /// starts it. If replacing the exe fails, the previously installed app is started again before rethrowing.
     /// </summary>
     public static void Install(bool startNow = true)
     {
         string source = Environment.ProcessPath ?? throw new InvalidOperationException("The path of the running exe is unknown.");
+        bool taskRegistered = IsTaskRegistered();
+        if (taskRegistered) Schtasks($"/End /TN {TaskName}"); // best effort: not running is fine
         StopOtherInstances();
         if (!IsSamePath(source, InstallPath))
         {
             Directory.CreateDirectory(Path.GetDirectoryName(InstallPath)!);
-            File.Copy(source, InstallPath, overwrite: true);
+            try
+            {
+                ReplaceFile(source, InstallPath, RealFiles.Instance, StopOtherInstances, ReplaceTimeout, ReplaceRetryDelay, Thread.Sleep);
+            }
+            catch (Exception ex)
+            {
+                Log.Error("installing the exe failed", ex);
+                RestartPrevious(taskRegistered);
+                throw;
+            }
             RemoveMarkOfTheWeb(InstallPath);
         }
         Register(InstallPath, CurrentAccount());
         if (startNow) RunSchtasks($"/Run /TN {TaskName}");
+    }
+
+    /// <summary>Starts the installed app again after a failed update, so the user is not left without it. Best effort.</summary>
+    static void RestartPrevious(bool taskRegistered)
+    {
+        try
+        {
+            if (!File.Exists(InstallPath)) return;
+            if (taskRegistered && Schtasks($"/Run /TN {TaskName}").ExitCode == 0) return;
+            using var _ = Process.Start(new ProcessStartInfo(InstallPath) { UseShellExecute = false });
+        }
+        catch (Exception ex) { Log.Error("restarting the installed Lifeweaver failed", ex); }
+    }
+
+    /// <summary>The file operations <see cref="ReplaceFile"/> needs (a seam for tests).</summary>
+    public interface IFileOps
+    {
+        bool Exists(string path);
+        void Copy(string source, string destination);
+        void Move(string source, string destination);
+        void Delete(string path);
+    }
+
+    sealed class RealFiles : IFileOps
+    {
+        public static readonly RealFiles Instance = new();
+        public bool Exists(string path) => File.Exists(path);
+        public void Copy(string source, string destination) => File.Copy(source, destination, overwrite: true);
+        public void Move(string source, string destination) => File.Move(source, destination, overwrite: false);
+        public void Delete(string path) => File.Delete(path);
+    }
+
+    /// <summary>Where the new exe is staged next to <paramref name="target"/>: <c>Lifeweaver.exe.new</c>.</summary>
+    public static string StagingPath(string target) => target + ".new";
+
+    /// <summary>Where the replaced exe goes: <c>Lifeweaver.old.exe</c> (renaming a running exe is allowed).</summary>
+    public static string OldPath(string target) =>
+        Path.Combine(Path.GetDirectoryName(target)!, Path.GetFileNameWithoutExtension(target) + ".old" + Path.GetExtension(target));
+
+    /// <summary>
+    /// Replaces <paramref name="target"/> with a copy of <paramref name="source"/> without ever leaving it missing:
+    /// copy to <see cref="StagingPath"/>, rename the existing file to <see cref="OldPath"/>, move the staged copy in,
+    /// then delete the old one (best effort; a still-running old exe is removed by <see cref="CleanUpLeftovers"/>).
+    /// A failed step puts the old file back. Sharing violations (a process still exiting) are retried until
+    /// <paramref name="timeout"/>, calling <paramref name="beforeEachTry"/> (stop the instances again) before every try.
+    /// </summary>
+    public static void ReplaceFile(string source, string target, IFileOps files, Action beforeEachTry,
+        TimeSpan timeout, TimeSpan retryDelay, Action<TimeSpan> sleep)
+    {
+        string staged = StagingPath(target), old = OldPath(target);
+        var clock = Stopwatch.StartNew();
+        for (int attempt = 1; ; attempt++)
+        {
+            try
+            {
+                if (attempt > 1) beforeEachTry();
+                TryReplace(source, target, staged, old, files);
+                TryDelete(files, old);
+                return;
+            }
+            catch (Exception ex) when (IsTransient(ex) && clock.Elapsed < timeout)
+            {
+                Log.Write($"replacing {target} failed (try {attempt}), retrying: {ex.Message}");
+                sleep(retryDelay);
+            }
+            catch
+            {
+                TryDelete(files, staged);
+                throw;
+            }
+        }
+    }
+
+    static void TryReplace(string source, string target, string staged, string old, IFileOps files)
+    {
+        files.Copy(source, staged);
+        bool hadTarget = files.Exists(target);
+        if (hadTarget)
+        {
+            if (files.Exists(old)) files.Delete(old); // a locked leftover fails here and is retried
+            files.Move(target, old);
+        }
+        try { files.Move(staged, target); }
+        catch
+        {
+            if (hadTarget && !files.Exists(target))
+            {
+                try { files.Move(old, target); }
+                catch (Exception ex) { Log.Error($"putting {old} back failed", ex); }
+            }
+            throw;
+        }
+    }
+
+    /// <summary>Sharing / lock violations and access denied (a file of an exiting process): worth another try.</summary>
+    public static bool IsTransient(Exception ex) =>
+        ex is UnauthorizedAccessException || ex is IOException io && (io.HResult & 0xFFFF) is 32 or 33; // ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
+
+    static void TryDelete(IFileOps files, string path)
+    {
+        try { if (files.Exists(path)) files.Delete(path); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log.Write($"could not delete {path} (removed at the next start): {ex.Message}");
+        }
+    }
+
+    /// <summary>Deletes the <c>.old</c> / <c>.new</c> files a previous install could not remove. Best effort.</summary>
+    public static void CleanUpLeftovers() => CleanUpLeftovers(InstallPath, RealFiles.Instance);
+
+    public static void CleanUpLeftovers(string target, IFileOps files)
+    {
+        TryDelete(files, OldPath(target));
+        TryDelete(files, StagingPath(target));
     }
 
     /// <summary>
