@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Resource-only assembly with everything text recognition needs: the PP-OCRv5 ONNX models and the ONNX Runtime
+    native library. It is kept out of Lifeweaver.dll on purpose: the single-file bundle is compressed, and a bundled
+    assembly is unpacked into memory when it is loaded. Lifeweaver.dll loads at every start; this one only on the
+    first text recognition (Lifeweaver.Ocr.OcrPayload).
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Only for its path ($(PkgMicrosoft_ML_OnnxRuntime)): nothing of the package flows into the build output. -->
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.32.0" ExcludeAssets="all" PrivateAssets="all" GeneratePathProperty="true" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Models\ch_PP-OCRv5_det_mobile.onnx" LogicalName="det.onnx" />
+    <EmbeddedResource Include="Models\eslav_PP-OCRv5_rec_mobile.onnx" LogicalName="rec-eslav.onnx" />
+    <EmbeddedResource Include="Models\latin_PP-OCRv5_rec_mobile.onnx" LogicalName="rec-latin.onnx" />
+    <EmbeddedResource Include="Models\ch_PP-OCRv5_rec_mobile.onnx" LogicalName="rec-ch.onnx" />
+    <EmbeddedResource Include="$(PkgMicrosoft_ML_OnnxRuntime)\runtimes\win-x64\native\onnxruntime.dll" LogicalName="onnxruntime.dll" />
+  </ItemGroup>
+
+</Project>
