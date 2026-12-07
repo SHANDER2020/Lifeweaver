@@ -15,4 +15,11 @@
     <NoWarn>$(NoWarn);WFO0003</NoWarn>
   </PropertyGroup>
 
+  <ItemGroup>
+    <!-- Managed API only: the native onnxruntime.dll is embedded in Lifeweaver.OcrData and extracted on first use
+         (Ocr/OcrNative.cs), so the publish output stays the single exe. -->
+    <PackageReference Include="Microsoft.ML.OnnxRuntime.Managed" Version="1.32.0" />
+    <ProjectReference Include="..\Lifeweaver.OcrData\Lifeweaver.OcrData.csproj" />
+  </ItemGroup>
+
 </Project>
