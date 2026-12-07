@@ -12,8 +12,11 @@ public static class Log
     static readonly object Gate = new();
 
     /// <summary><c>%APPDATA%\Lifeweaver\log.txt</c>.</summary>
-    public static string DefaultPath { get; } =
+    public static string AppDataPath { get; } =
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Lifeweaver", "log.txt");
+
+    /// <summary>Where <see cref="Write"/> logs: <see cref="AppDataPath"/>; tests point it at a temporary file.</summary>
+    public static string DefaultPath { get; internal set; } = AppDataPath;
 
     public static void Write(string message) => AppendTo(DefaultPath, message, MaxBytes);
 

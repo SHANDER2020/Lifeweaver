@@ -22,4 +22,9 @@
     <ProjectReference Include="..\Lifeweaver.OcrData\Lifeweaver.OcrData.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- Tests redirect Log.DefaultPath away from the real log. -->
+    <InternalsVisibleTo Include="Lifeweaver.Tests" />
+  </ItemGroup>
+
 </Project>

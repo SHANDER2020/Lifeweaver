@@ -36,10 +36,17 @@ public class LogTests
         Log.AppendTo("Z:\\<>|?*\\log.txt", "x", maxBytes: 100); // invalid characters: must be swallowed
 
     [Fact]
-    public void DefaultPath_IsUnderAppDataLifeweaver() =>
+    public void AppDataPath_IsUnderAppDataLifeweaver() =>
         Assert.Equal(
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Lifeweaver", "log.txt"),
-            Log.DefaultPath);
+            Log.AppDataPath);
+
+    [Fact]
+    public void Tests_LogToATemporaryFile_NotTheRealLog()
+    {
+        Assert.NotEqual(Log.AppDataPath, Log.DefaultPath, StringComparer.OrdinalIgnoreCase);
+        Assert.StartsWith(Path.GetTempPath(), Log.DefaultPath, StringComparison.OrdinalIgnoreCase);
+    }
 
     [Fact]
     public void AppendTo_IsSafeFromManyThreads()
