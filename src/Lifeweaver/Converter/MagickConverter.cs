@@ -201,7 +201,8 @@ public sealed class MagickConverter : IImageConverter
         if (!readAll) { settings.FrameIndex = 0; settings.FrameCount = 1; }
 
         using var frames = new MagickImageCollection();
-        void OnProgress(object? sender, ProgressEventArgs e) { if (cancel.IsCancellationRequested) e.Cancel = true; }
+        // No Progress handler for cancelling mid-encode: ImageMagick raises it per row/pixel (12 million calls for a
+        // 12 MP GIF), which made encoding ~5× slower. Cancellation is checked between read, prepare and write instead.
         try
         {
             using var stream = OpenSource(source);
@@ -219,11 +220,7 @@ public sealed class MagickConverter : IImageConverter
         if (plan.Coalesce) frames.Coalesce();
 
         int? encoderQuality = ConvertPolicy.Quality(target, quality);
-        foreach (var image in frames)
-        {
-            image.Progress += OnProgress;
-            Prepare(image, target, encoderQuality);
-        }
+        foreach (var image in frames) Prepare(image, target, encoderQuality);
         cancel.ThrowIfCancellationRequested();
 
         try
