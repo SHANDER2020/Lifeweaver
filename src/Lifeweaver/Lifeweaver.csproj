@@ -23,6 +23,16 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Photo converter. Managed API only, here and in every project that references this one (PrivateAssets): the
+         native Magick.Native-Q8-x64.dll is embedded in Lifeweaver.MagickData and extracted on first use
+         (Converter/MagickConverter.cs), so the publish output stays the single exe and no copy of the DLL sits next
+         to it for the default DLL search to find. -->
+    <PackageReference Include="Magick.NET-Q8-x64" Version="15.1.2" ExcludeAssets="native" PrivateAssets="native;contentfiles;analyzers;build;buildtransitive" />
+    <PackageReference Include="Magick.NET.Core" Version="15.1.2" />
+    <ProjectReference Include="..\Lifeweaver.MagickData\Lifeweaver.MagickData.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- Tests redirect Log.DefaultPath away from the real log. -->
     <InternalsVisibleTo Include="Lifeweaver.Tests" />
   </ItemGroup>

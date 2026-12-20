@@ -23,4 +23,9 @@
     <ProjectReference Include="..\..\src\Lifeweaver\Lifeweaver.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- Synthetic inputs (no personal data); see Fixtures\README.txt. -->
+    <None Include="Fixtures\**" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>
