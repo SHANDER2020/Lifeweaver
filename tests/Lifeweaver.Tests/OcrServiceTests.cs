@@ -22,7 +22,7 @@ public class OcrServiceTests
             {
                 Calls++;
                 Started.Set();
-                if (delayMs > 0) Thread.Sleep(delayMs);
+                if (delayMs > 0) cancel.WaitHandle.WaitOne(delayMs); // returns early once cancelled
                 cancel.ThrowIfCancellationRequested();
                 return new OcrResult([new OcrWord(result?.Invoke() ?? "text", new Rectangle(0, 0, 4, 4), 0)]);
             }
@@ -99,11 +99,12 @@ public class OcrServiceTests
     [Fact]
     public async Task CancelledRequest_Throws_AndTheServiceStaysUsable()
     {
-        var engine = new FakeEngine(delayMs: 200);
+        var engine = new FakeEngine(delayMs: 10_000);
         using var service = new OcrService(() => engine, TimeSpan.FromMinutes(5));
         using var cancel = new CancellationTokenSource();
         var task = service.RecognizeAsync(Image, cancel.Token);
-        cancel.CancelAfter(50);
+        Assert.True(engine.Started.Wait(TimeSpan.FromSeconds(30)));
+        cancel.Cancel(); // deterministic: the engine is running when the request is cancelled
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task);
         Assert.Equal("text", (await service.RecognizeAsync(Image)).Text);
     }
