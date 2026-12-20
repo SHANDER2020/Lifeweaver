@@ -85,8 +85,11 @@ internal static class CaptureActions
             OverwritePrompt = true,
             InitialDirectory = folder,
             FileName = Path.GetFileName(FileNaming.NextPath(folder, capturedAt, File.Exists)),
+            RestoreDirectory = true, // the chosen folder must not become the current directory (see WorkingDirectory)
         };
-        if (dialog.ShowDialog(owner) != DialogResult.OK) return false;
+        var answer = dialog.ShowDialog(owner);
+        App.WorkingDirectory.Pin();
+        if (answer != DialogResult.OK) return false;
 
         string ext = Path.GetExtension(dialog.FileName).ToLowerInvariant();
         var format = ext is ".jpg" or ".jpeg" ? ImageFormat.Jpeg : ImageFormat.Png;

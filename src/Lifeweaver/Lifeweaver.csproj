@@ -30,6 +30,8 @@
     <PackageReference Include="Magick.NET-Q8-x64" Version="15.1.2" ExcludeAssets="native" PrivateAssets="native;contentfiles;analyzers;build;buildtransitive" />
     <PackageReference Include="Magick.NET.Core" Version="15.1.2" />
     <ProjectReference Include="..\Lifeweaver.MagickData\Lifeweaver.MagickData.csproj" />
+    <!-- ImageMagick's security policy, written next to the DLL before it loads (Converter/MagickSandbox.cs). -->
+    <EmbeddedResource Include="Converter\magick-policy.xml" LogicalName="Lifeweaver.magick-policy.xml" />
   </ItemGroup>
 
   <ItemGroup>

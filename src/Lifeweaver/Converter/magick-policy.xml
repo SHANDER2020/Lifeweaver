@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Lifeweaver's ImageMagick security policy. Embedded in the exe and written, SHA-256 verified, to magick\config\policy.xml
+  (the only configuration folder the converter lets ImageMagick search). Later rules override earlier ones for the same
+  name, so each domain starts from "nothing" and then allows only what the converter needs.
+-->
+<policymap>
+  <!-- No external programs (Ghostscript, ffmpeg, curl, shell commands from delegates.xml). -->
+  <policy domain="delegate" rights="none" pattern="*"/>
+
+  <!-- No "@file" indirection: a file name never stands for a list of other file names. -->
+  <policy domain="path" rights="none" pattern="@*"/>
+
+  <!-- No image-processing filter modules. -->
+  <policy domain="filter" rights="none" pattern="*"/>
+
+  <!-- Coders: none, then the raster formats the converter accepts or writes. This keeps out everything that can
+       reference other files or run scripts (URL, HTTP(S), FTP, MSL, MVG, SVG, MSVG, RSVG, TEXT, TXT, LABEL, CAPTION,
+       PDF, PS, EPS, EPI, XPS, EPHEMERAL, INLINE, MPR, MPC, MIFF, PATTERN, GRADIENT, XC…). -->
+  <policy domain="coder" rights="none" pattern="*"/>
+  <policy domain="coder" rights="read|write" pattern="{JPEG,JPG,JPE,PJPEG,PNG,PNG00,PNG8,PNG24,PNG32,PNG48,PNG64,APNG,MNG,JNG}"/>
+  <policy domain="coder" rights="read|write" pattern="{GIF,GIF87,WEBP,HEIC,HEIF,AVIF,BMP,BMP2,BMP3,TIFF,TIF,TIFF64,PTIF,ICO,ICON,CUR}"/>
+  <policy domain="coder" rights="read" pattern="{JXL,JP2,J2K,JPC,PSD,PSB,TGA,DDS,HDR,EXR,QOI,PNM,PPM,PGM,PBM,PAM,SGI,PCX,WBMP}"/>
+  <policy domain="coder" rights="read" pattern="{DNG,CR2,CR3,CRW,NEF,NRW,ARW,SR2,SRF,ORF,RW2,RAF,PEF,SRW,DCR,KDC,MRW,ERF,3FR}"/>
+
+  <!-- Belt and braces: the script- and reference-capable modules, even if a name above ever aliased one of them. -->
+  <policy domain="module" rights="none" pattern="{URL,MSL,MVG,SVG,TXT,LABEL,CAPTION,PDF,PS,PS2,PS3,EPS,XPS,EPHEMERAL,INLINE,MPR,MPC,MIFF,TEXT}"/>
+</policymap>

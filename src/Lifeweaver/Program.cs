@@ -20,6 +20,10 @@ static class Program
         Application.ThreadException += OnThreadException;
         AppDomain.CurrentDomain.UnhandledException += OnUnhandledException;
 
+        // Started from a user-writable folder (or by the logon task with some other working directory): native code
+        // that reads files from the current directory must only ever see the exe folder.
+        WorkingDirectory.Pin();
+
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);

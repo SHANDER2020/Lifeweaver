@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using ImageMagick;
 using Lifeweaver.App;
+using Lifeweaver.Core;
 using Lifeweaver.Native;
 
 namespace Lifeweaver.Converter;
@@ -15,9 +16,11 @@ public sealed record ProbeResult(string? Format, long Pixels, ConvertError? Erro
 /// <summary>
 /// The converter's ImageMagick side, the only code that touches Magick.NET. The native library is embedded in
 /// Lifeweaver.MagickData and loaded through <see cref="EmbeddedNative"/> on first use (folder <c>magick\</c>); it needs
-/// nothing beyond System32 (static CRT, no VC++ runtime). Files are always read from a stream, so ImageMagick sees
-/// bytes and never a file name it could interpret (<c>msl:</c>, <c>@list</c>…), the format is detected from content,
-/// checked against an allowlist of raster formats, and then forced for the actual read.
+/// nothing beyond System32 (static CRT, no VC++ runtime). It runs sandboxed (<see cref="MagickSandbox"/>: its own
+/// configuration folder only, a policy that allows nothing but the accepted raster coders). Files are always read
+/// from a stream, so ImageMagick sees bytes and never a file name it could interpret (<c>msl:</c>, <c>@list</c>…);
+/// the format is named by <see cref="ImageSniffer"/> from the first bytes before ImageMagick sees any, and then forced
+/// for every ImageMagick call, so content never reaches a coder chosen by ImageMagick's own detection.
 /// </summary>
 public sealed class MagickConverter : IImageConverter
 {
@@ -36,7 +39,7 @@ public sealed class MagickConverter : IImageConverter
 
     public static EmbeddedNative Library { get; } = new(NativeFileName, "magick", []);
 
-    static readonly object ConfigureGate = new();
+    static readonly object LoadGate = new();
     static bool _configured;
 
     /// <summary>Formats accepted as input, by ImageMagick's name (names a build lacks are skipped).</summary>
@@ -47,10 +50,10 @@ public sealed class MagickConverter : IImageConverter
         "Pnm", "Ppm", "Pgm", "Pbm", "Pam", "Sgi", "Pcx", "Wbmp",
         "Dng", "Cr2", "Cr3", "Crw", "Nef", "Nrw", "Arw", "Sr2", "Srf", "Orf", "Rw2", "Raf", "Pef", "Srw", "Dcr", "Kdc", "Mrw", "Erf", "3fr");
 
-    /// <summary>Formats detection cannot tell from content alone (no magic number ImageMagick checks, e.g. ICO, or a TIFF
-    /// container like camera raw files): taken from the extension when content detection finds nothing (or a TIFF).</summary>
+    /// <summary>Formats the first bytes cannot tell (TGA and WBMP have no signature; camera raw files are TIFF
+    /// containers): taken from the extension when sniffing finds nothing (or a TIFF).</summary>
     static readonly Dictionary<string, MagickFormat> ByExtension = BuildByExtension(
-        ("tga", "Tga"), ("ico", "Ico"), ("cur", "Cur"), ("wbmp", "Wbmp"), ("dng", "Dng"), ("cr2", "Cr2"), ("cr3", "Cr3"), ("crw", "Crw"), ("nef", "Nef"), ("nrw", "Nrw"),
+        ("tga", "Tga"), ("wbmp", "Wbmp"), ("dng", "Dng"), ("cr2", "Cr2"), ("cr3", "Cr3"), ("crw", "Crw"), ("nef", "Nef"), ("nrw", "Nrw"),
         ("arw", "Arw"), ("sr2", "Sr2"), ("srf", "Srf"), ("orf", "Orf"), ("rw2", "Rw2"), ("raf", "Raf"), ("pef", "Pef"),
         ("srw", "Srw"), ("dcr", "Dcr"), ("kdc", "Kdc"), ("mrw", "Mrw"), ("erf", "Erf"), ("3fr", "3fr"));
 
@@ -63,7 +66,7 @@ public sealed class MagickConverter : IImageConverter
     /// <summary>Loads ImageMagick from the folder <see cref="EmbeddedNative.ChooseDirectory"/> picks for this process.</summary>
     public static void EnsureLoaded()
     {
-        string exeDirectory = Path.GetDirectoryName(Environment.ProcessPath) ?? AppContext.BaseDirectory;
+        string exeDirectory = WorkingDirectory.ExeDirectory;
         string directory = Library.ChooseDirectory(Elevation.IsElevated(), exeDirectory,
                 Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData))
@@ -71,11 +74,26 @@ public sealed class MagickConverter : IImageConverter
         EnsureLoaded(directory);
     }
 
-    /// <summary>Loads ImageMagick from <paramref name="nativeDirectory"/> (extracting it there if needed) and sets its limits.</summary>
+    /// <summary>
+    /// Loads ImageMagick from <paramref name="nativeDirectory"/> (extracting it there if needed) inside its sandbox
+    /// (<see cref="MagickSandbox.Prepare"/>, before the DLL loads) and sets its limits.
+    /// </summary>
     public static void EnsureLoaded(string nativeDirectory)
     {
-        Library.EnsureLoaded(nativeDirectory, ReadPayload, MagickAssembly());
-        Configure();
+        lock (LoadGate)
+        {
+            if (_configured)
+            {
+                Library.EnsureLoaded(nativeDirectory, ReadPayload, MagickAssembly()); // throws if loaded from elsewhere
+                return;
+            }
+            // The verified policy stays open (writes denied) until ImageMagick has read it in Configure.
+            using (MagickSandbox.Prepare(nativeDirectory))
+            {
+                Library.EnsureLoaded(nativeDirectory, ReadPayload, MagickAssembly());
+                Configure();
+            }
+        }
     }
 
     // Kept apart so that nothing calls into ImageMagick before the native library is in place.
@@ -85,18 +103,18 @@ public sealed class MagickConverter : IImageConverter
     [MethodImpl(MethodImplOptions.NoInlining)]
     static void Configure()
     {
-        lock (ConfigureGate)
-        {
-            if (_configured) return;
-            ResourceLimits.Memory = MemoryLimitBytes;
-            ResourceLimits.Area = AreaLimitPixels;
-            ResourceLimits.Disk = DiskLimitBytes;
-            ResourceLimits.Width = MaxSide;
-            ResourceLimits.Height = MaxSide;
-            ResourceLimits.ListLength = MaxFrames;
-            ResourceLimits.Thread = 1; // parallelism comes from ConvertJob's below-normal threads, one file each
-            _configured = true;
-        }
+        // Both make ImageMagick read its log and policy configuration now, while the current directory is the pinned
+        // exe folder (a later file dialog cannot change where they come from); and nothing is logged even if a log.xml
+        // were found.
+        MagickNET.SetLogEvents(LogEventTypes.None);
+        ResourceLimits.Memory = MemoryLimitBytes;
+        ResourceLimits.Area = AreaLimitPixels;
+        ResourceLimits.Disk = DiskLimitBytes;
+        ResourceLimits.Width = MaxSide;
+        ResourceLimits.Height = MaxSide;
+        ResourceLimits.ListLength = MaxFrames;
+        ResourceLimits.Thread = 1; // parallelism comes from ConvertJob's below-normal threads, one file each
+        _configured = true;
     }
 
     static byte[] ReadPayload()
@@ -113,37 +131,46 @@ public sealed class MagickConverter : IImageConverter
         new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 16, FileOptions.SequentialScan);
 
     /// <summary>
-    /// The format ImageMagick finds in the content of <paramref name="path"/> (or, for formats it cannot recognise by
-    /// content, the one its extension names), if it is an accepted raster format.
+    /// The accepted raster format of <paramref name="path"/>: sniffed from its first bytes (or, for formats without a
+    /// signature, named by its extension), then confirmed by ImageMagick reading just the header with that format
+    /// forced. Null if it is none of them or the header does not parse. Throws only for I/O errors.
     /// </summary>
     static MagickFormat? Detect(string path, out uint width, out uint height)
     {
         width = height = 0;
         MagickFormat? hinted = ByExtension.TryGetValue(Path.GetExtension(path).TrimStart('.').ToLowerInvariant(), out var h) ? h : null;
-        MagickFormat? detected = null;
-        try
+        MagickFormat? sniffed;
+        using (var stream = OpenSource(path))
         {
-            using var stream = OpenSource(path);
-            var info = new MagickImageInfo(stream);
-            (detected, width, height) = (info.Format, info.Width, info.Height);
+            Span<byte> header = stackalloc byte[ImageSniffer.HeaderLength];
+            sniffed = ImageSniffer.Sniff(header[..stream.ReadAtLeast(header, header.Length, throwOnEndOfStream: false)]);
         }
-        catch (MagickException) { }
 
-        // A camera raw file is a TIFF container: content detection sees its small embedded preview, not the photo.
-        if (hinted is { } hint && (detected is null || detected is MagickFormat.Tiff or MagickFormat.Tif))
-        {
-            try
-            {
-                using var stream = OpenSource(path);
-                var info = new MagickImageInfo(stream, new MagickReadSettings { Format = hint });
-                (detected, width, height) = (hint, info.Width, info.Height);
-            }
-            catch (MagickException) { if (detected is null) return null; }
-        }
-        return detected is { } d && Accepted.Contains(d) ? d : null;
+        // A camera raw file is a TIFF container: its own format reads the photo, TIFF only the small preview.
+        if (hinted is { } hint && (sniffed is null || sniffed == MagickFormat.Tiff) && Accepted.Contains(hint) && Ping(path, hint, out width, out height))
+            return hint;
+        if (sniffed is not { } format || !Accepted.Contains(format)) return null;
+        return Ping(path, format, out width, out height) ? format : null;
     }
 
-    /// <summary>Looks at a file without decoding its pixels. Never throws for a bad file; call <see cref="EnsureLoaded()"/> first.</summary>
+    /// <summary>Whether ImageMagick reads the header of <paramref name="path"/> as <paramref name="format"/> (no pixels decoded).</summary>
+    static bool Ping(string path, MagickFormat format, out uint width, out uint height)
+    {
+        width = height = 0;
+        using var stream = OpenSource(path);
+        try
+        {
+            var info = new MagickImageInfo(stream, new MagickReadSettings { Format = format });
+            (width, height) = (info.Width, info.Height);
+            return true;
+        }
+        catch (Exception ex) when (ex is MagickException or ArgumentException)
+        {
+            return false; // not that format after all, or damaged (an empty stream is an ArgumentException)
+        }
+    }
+
+    /// <summary>Looks at a file without decoding its pixels. Never throws; call <see cref="EnsureLoaded()"/> first.</summary>
     public static ProbeResult Probe(string path)
     {
         try
@@ -154,6 +181,11 @@ public sealed class MagickConverter : IImageConverter
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return new ProbeResult(null, 0, ConvertError.SourceUnavailable);
+        }
+        catch (Exception ex)
+        {
+            Log.Write($"checking {path} failed: {ex.GetType().Name}: {ex.Message}");
+            return new ProbeResult(null, 0, ConvertError.NotAnImage);
         }
     }
 
@@ -209,8 +241,8 @@ public sealed class MagickConverter : IImageConverter
             frames.Read(stream, settings);
         }
         catch (MagickResourceLimitErrorException ex) { throw new ConvertFailedException(ConvertError.TooLarge, ex.Message, ex); }
-        catch (MagickMissingDelegateErrorException ex) { throw new ConvertFailedException(ConvertError.NotAnImage, ex.Message, ex); }
-        catch (MagickException ex) { throw new ConvertFailedException(ConvertError.Damaged, ex.Message, ex); }
+        catch (Exception ex) when (ex is MagickMissingDelegateErrorException or MagickPolicyErrorException) { throw new ConvertFailedException(ConvertError.NotAnImage, ex.Message, ex); }
+        catch (Exception ex) when (ex is MagickException or ArgumentException) { throw new ConvertFailedException(ConvertError.Damaged, ex.Message, ex); }
         if (frames.Count == 0) throw new ConvertFailedException(ConvertError.Damaged, $"{source}: no frames.");
         cancel.ThrowIfCancellationRequested();
 

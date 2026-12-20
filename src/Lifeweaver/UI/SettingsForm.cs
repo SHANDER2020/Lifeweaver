@@ -120,7 +120,9 @@ public sealed class SettingsForm : Form
             UseDescriptionForTitle = true,
             SelectedPath = _folder.Text,
         };
-        if (dialog.ShowDialog(this) == DialogResult.OK) _folder.Text = dialog.SelectedPath;
+        var answer = dialog.ShowDialog(this);
+        WorkingDirectory.Pin();
+        if (answer == DialogResult.OK) _folder.Text = dialog.SelectedPath;
     }
 
     void OnAutostartChanged()

@@ -34,15 +34,27 @@ public sealed class ConverterEndToEndTests : IDisposable
 
     string Path_(string name) => Path.Combine(_dir, name);
 
-    static MagickImage Gradient(uint w, uint h, bool alpha)
+    /// <summary>
+    /// Red at the top to blue at the bottom; with <paramref name="alpha"/>, opaque at the top and transparent at the
+    /// bottom. Built from raw pixels: the sandbox policy denies ImageMagick's pseudo formats (gradient:, xc:…).
+    /// </summary>
+    internal static MagickImage Gradient(uint w, uint h, bool alpha)
     {
-        var img = new MagickImage("gradient:red-blue", w, h);
-        if (alpha)
+        var pixels = new byte[w * h * 4];
+        for (uint y = 0; y < h; y++)
         {
-            img.Alpha(AlphaAction.Set);
-            using var mask = new MagickImage("gradient:white-black", w, h); // opaque at the top, transparent at the bottom
-            img.Composite(mask, CompositeOperator.CopyAlpha);
+            byte t = (byte)(h > 1 ? 255 * y / (h - 1) : 0);
+            for (uint x = 0; x < w; x++)
+            {
+                long at = (y * w + x) * 4;
+                pixels[at] = (byte)(255 - t);
+                pixels[at + 1] = 0;
+                pixels[at + 2] = t;
+                pixels[at + 3] = alpha ? (byte)(255 - t) : (byte)255;
+            }
         }
+        var img = new MagickImage(pixels, new PixelReadSettings(w, h, StorageType.Char, PixelMapping.RGBA));
+        if (!alpha) img.Alpha(AlphaAction.Off);
         return img;
     }
 
