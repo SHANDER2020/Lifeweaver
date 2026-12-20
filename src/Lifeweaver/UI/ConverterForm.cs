@@ -25,6 +25,7 @@ public sealed class ConverterForm : Form
     readonly Func<IImageConverter> _engineFactory;
     readonly Action _ensureLoaded;
     readonly Func<string, ProbeResult> _probe;
+    readonly TempJournal? _journal;
     readonly Font _font = new("Segoe UI", 9f);
     readonly Font _zoneFont = new("Segoe UI", 11f);
     readonly Icon? _icon;
@@ -48,7 +49,10 @@ public sealed class ConverterForm : Form
     readonly Dictionary<ConvertItem, ListViewItem> _rows = [];
     CancellationTokenSource? _adding;
     int _addingCount;
+    /// <summary>Bumped by "Очистити список": results of adds started before it are dropped instead of landing in the new list.</summary>
+    int _generation;
     CancellationTokenSource? _job;
+    Task? _batchTask;
     bool _closeWhenDone;
     bool _engineFailed;
     bool _qualityShown;
@@ -57,11 +61,12 @@ public sealed class ConverterForm : Form
     public event Action? Released;
 
     public ConverterForm(AppSettings settings)
-        : this(settings, () => new MagickConverter(), MagickConverter.EnsureLoaded, MagickConverter.Probe) { }
+        : this(settings, () => new MagickConverter(), MagickConverter.EnsureLoaded, MagickConverter.Probe, TempJournal.Default) { }
 
-    /// <summary>For tests: the engine, its loader and the probe are injectable.</summary>
-    public ConverterForm(AppSettings settings, Func<IImageConverter> engineFactory, Action ensureLoaded, Func<string, ProbeResult> probe)
+    /// <summary>For tests: the engine, its loader, the probe and the temp-file journal (none: not recorded) are injectable.</summary>
+    public ConverterForm(AppSettings settings, Func<IImageConverter> engineFactory, Action ensureLoaded, Func<string, ProbeResult> probe, TempJournal? journal = null)
     {
+        _journal = journal;
         _settings = settings;
         _engineFactory = engineFactory;
         _ensureLoaded = ensureLoaded;
@@ -326,15 +331,20 @@ public sealed class ConverterForm : Form
             Title = "Додати фото",
             Multiselect = true,
             Filter = "Зображення|*.heic;*.heif;*.webp;*.avif;*.png;*.jpg;*.jpeg;*.jfif;*.gif;*.bmp;*.tif;*.tiff;*.ico;*.jxl;*.psd;*.tga;*.dng;*.cr2;*.cr3;*.nef;*.arw|Усі файли|*.*",
+            RestoreDirectory = true, // the browsed folder must not become the current directory (see WorkingDirectory)
         };
-        if (dialog.ShowDialog(this) == DialogResult.OK) AddPaths(dialog.FileNames);
+        var answer = dialog.ShowDialog(this);
+        App.WorkingDirectory.Pin();
+        if (answer == DialogResult.OK) AddPaths(dialog.FileNames);
     }
 
     void AddFolderDialog()
     {
         if (Busy) return;
         using var dialog = new FolderBrowserDialog { Description = "Додати папку з фото (разом з підпапками)", UseDescriptionForTitle = true };
-        if (dialog.ShowDialog(this) == DialogResult.OK) AddPaths([dialog.SelectedPath]);
+        var answer = dialog.ShowDialog(this);
+        App.WorkingDirectory.Pin();
+        if (answer == DialogResult.OK) AddPaths([dialog.SelectedPath]);
     }
 
     /// <summary>Lists the files among <paramref name="paths"/> (folders recursively) and detects their formats in the background.</summary>
@@ -343,30 +353,53 @@ public sealed class ConverterForm : Form
         if (Busy || paths.Count == 0 || IsDisposed) return;
         _adding ??= new CancellationTokenSource();
         var cancel = _adding.Token;
+        int generation = _generation;
         var listed = _items.Select(i => i.Path).ToList();
         _addingCount++;
         UpdateButtons();
 
+        // Results of this add only land in the list it was started for: after "Очистити список" they are dropped.
+        void PostCurrent(Action action) => Post(() => { if (generation == _generation) action(); });
+
         Task.Run(() =>
         {
+            List<ConvertItem> fresh = [];
+            int checkedCount = 0;
             try
             {
                 var files = FileCollector.Expand(paths, listed, cancel).Where(f => !ConvertJob.IsTempFile(f)).ToList();
-                var fresh = files.Select(f => new ConvertItem(f, SafeLength(f))).ToList();
-                Post(() => AddRows(fresh.ToList())); // a copy: this thread keeps going through fresh
-                if (!EnsureEngine()) { Post(() => MarkUnavailable(fresh)); return; }
+                fresh = files.Select(f => new ConvertItem(f, SafeLength(f))).ToList();
+                PostCurrent(() => AddRows(fresh.ToList())); // a copy: this thread keeps going through fresh
+                if (!EnsureEngine()) return;
                 // Probe in small chunks so rows update while a big folder is still being checked.
                 foreach (var chunk in fresh.Chunk(16))
                 {
                     cancel.ThrowIfCancellationRequested();
-                    var results = chunk.Select(i => (Item: i, Probe: _probe(i.Path))).ToList();
-                    Post(() => { foreach (var (item, probe) in results) { item.Checked(probe); UpdateRow(item); } UpdateButtons(); });
+                    var results = chunk.Select(i => (Item: i, Probe: SafeProbe(i.Path))).ToList();
+                    checkedCount += chunk.Length;
+                    PostCurrent(() => { foreach (var (item, probe) in results) { item.Checked(probe); UpdateRow(item); } UpdateButtons(); });
                 }
             }
             catch (OperationCanceledException) { }
             catch (Exception ex) { Log.Error("adding files to the converter failed", ex); }
-            finally { Post(() => { _addingCount--; UpdateButtons(); }); }
+            finally
+            {
+                // Whatever was listed but not checked (engine missing, an unexpected error) must not stay "перевіряю…".
+                List<ConvertItem> pending = cancel.IsCancellationRequested ? [] : fresh.Skip(checkedCount).ToList();
+                PostCurrent(() => { _addingCount--; MarkUnavailable(pending); });
+            }
         }); // no token here: the finally must run so the "checking" count goes back down
+    }
+
+    /// <summary>The probe for one file; an unexpected exception makes that file "помилка", never stalls the rest.</summary>
+    ProbeResult SafeProbe(string path)
+    {
+        try { return _probe(path); }
+        catch (Exception ex)
+        {
+            Log.Error($"checking {path} for the converter failed", ex);
+            return new ProbeResult(null, 0, ConvertError.Unknown);
+        }
     }
 
     static long SafeLength(string path)
@@ -477,6 +510,8 @@ public sealed class ConverterForm : Form
         _adding?.Cancel();
         _adding?.Dispose();
         _adding = null;
+        _generation++; // adds still running drop their results (see AddPaths)
+        _addingCount = 0;
         _items.Clear();
         _rows.Clear();
         _list.Items.Clear();
@@ -503,7 +538,9 @@ public sealed class ConverterForm : Form
     void BrowseOutput()
     {
         using var dialog = new FolderBrowserDialog { Description = "Папка для результатів", UseDescriptionForTitle = true, SelectedPath = _folder.Text };
-        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        var answer = dialog.ShowDialog(this);
+        App.WorkingDirectory.Pin();
+        if (answer != DialogResult.OK) return;
         _folder.Text = dialog.SelectedPath;
         _toFolder.Checked = true;
     }
@@ -515,7 +552,7 @@ public sealed class ConverterForm : Form
         c.TargetFormat = SelectedFormat;
         c.Quality = _quality.Value;
         c.OutputFolder = _folder.Text.Trim();
-        c.UseOutputFolder = _toFolder.Checked && c.OutputFolder.Length > 0;
+        c.UseOutputFolder = _toFolder.Checked && OutputNaming.IsUsableFolder(c.OutputFolder);
         try { _settings.Save(AppSettings.DefaultPath); }
         catch (Exception ex) { Log.Write($"saving converter settings failed: {ex}"); }
     }
@@ -532,9 +569,9 @@ public sealed class ConverterForm : Form
     {
         var batch = _items.Where(i => i.IsConvertible).ToList();
         if (batch.Count == 0) return;
-        if (_toFolder.Checked && _folder.Text.Trim().Length == 0)
+        if (_toFolder.Checked && !OutputNaming.IsUsableFolder(_folder.Text))
         {
-            Toast.Show("✕ Виберіть папку для результатів", error: true);
+            Toast.Show(_folder.Text.Trim().Length == 0 ? "✕ Виберіть папку для результатів" : "✕ Вкажіть повний шлях до папки (наприклад, D:\\Фото)", error: true);
             _browse.Focus();
             return;
         }
@@ -557,7 +594,7 @@ public sealed class ConverterForm : Form
         _convert.Focus();
 
         var sources = batch.Select(i => i.Path).ToList();
-        Task.Run(() =>
+        _batchTask = Task.Run(() =>
         {
             BatchResult result;
             try
@@ -572,7 +609,7 @@ public sealed class ConverterForm : Form
                         _progress.Value = ++finished;
                         _summary.Text = ConvertSummary.Progress(finished, batch.Count);
                     }),
-                    cancel);
+                    cancel, _journal);
             }
             catch (Exception ex)
             {
@@ -608,9 +645,9 @@ public sealed class ConverterForm : Form
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
-        if (Busy)
+        if (Busy && e.CloseReason == CloseReason.UserClosing)
         {
-            // Let the running file finish cleanly (its temp file is removed), then close.
+            // The user closed the window: let the running file finish cleanly (its temp file is removed), then close.
             _closeWhenDone = true;
             _job?.Cancel();
             _convert.Enabled = false;
@@ -618,7 +655,24 @@ public sealed class ConverterForm : Form
             e.Cancel = true;
             return;
         }
+        // Windows shutting down or logging off, the app exiting…: never hold that up; stop the batch and go.
+        if (Busy) StopBatchForExit();
         base.OnFormClosing(e);
+    }
+
+    /// <summary>The longest the app waits for the files being converted when it has to close mid-batch.</summary>
+    static readonly TimeSpan ExitWait = TimeSpan.FromSeconds(2);
+
+    /// <summary>
+    /// Cancels the batch, gives the files in progress a moment to finish, and removes the temporary files that are
+    /// left; any still in use are removed at the next start (<see cref="TempJournal"/>).
+    /// </summary>
+    void StopBatchForExit()
+    {
+        _job?.Cancel();
+        try { _batchTask?.Wait(ExitWait); }
+        catch (AggregateException) { } // the batch logs its own errors
+        _journal?.CleanUp();
     }
 
     protected override void OnFormClosed(FormClosedEventArgs e)
@@ -634,7 +688,7 @@ public sealed class ConverterForm : Form
         if (disposing)
         {
             _dropFilter.Dispose();
-            _job?.Cancel(); // disposed without closing (the app is exiting): stop after the current files
+            if (_job is not null) StopBatchForExit(); // disposed without closing (the app is exiting)
             _adding?.Cancel();
             _adding?.Dispose();
             _adding = null;
@@ -658,6 +712,21 @@ public sealed class ConverterForm : Form
     internal bool QualityVisible => _qualityShown;
 
     internal void SelectFormat(TargetFormat f) => _format.SelectedIndex = IndexOf(f);
+
+    /// <summary>Test hook: "Очистити список".</summary>
+    internal void ClearListForTest() => ClearList();
+
+    /// <summary>Test hook: whether files are still being checked (the list line says "перевіряю ще N…").</summary>
+    internal bool IsChecking => _addingCount > 0;
+
+    /// <summary>Test hook: behave as if a batch were running (no threads, no toast).</summary>
+    internal void SimulateBusyForTest() => _job = new CancellationTokenSource();
+
+    /// <summary>Test hook: whether the running batch was told to stop.</summary>
+    internal bool BatchCancelRequested => _job?.IsCancellationRequested == true;
+
+    /// <summary>Test hook: closing for <paramref name="e"/>'s reason, without a real close.</summary>
+    internal void RaiseFormClosingForTest(FormClosingEventArgs e) => OnFormClosing(e);
 
     // ---------------------------------------------------------------- pieces
 

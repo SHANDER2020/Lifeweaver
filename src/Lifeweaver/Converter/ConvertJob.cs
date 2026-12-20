@@ -37,10 +37,11 @@ public static class ConvertJob
     /// <summary>
     /// Converts <paramref name="sources"/>; blocks until all are done or cancelled. <paramref name="started"/> and
     /// <paramref name="finished"/> are raised on the worker threads, once per file (cancelled files that never started
-    /// are only "finished", with <see cref="ConvertError.Cancelled"/>).
+    /// are only "finished", with <see cref="ConvertError.Cancelled"/>). Each temporary file is recorded in
+    /// <paramref name="journal"/> before it is created, and the journal is cleaned up when the batch is over.
     /// </summary>
     public static BatchResult Run(IReadOnlyList<string> sources, ConvertRequest request, IImageConverter engine,
-        Action<int>? started, Action<ItemOutcome>? finished, CancellationToken cancel)
+        Action<int>? started, Action<ItemOutcome>? finished, CancellationToken cancel, TempJournal? journal = null)
     {
         var naming = new object();
         var reserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -58,7 +59,7 @@ public static class ConvertJob
                 else
                 {
                     started?.Invoke(i);
-                    outcome = ConvertOne(i, sources[i], request, engine, naming, reserved, cancel);
+                    outcome = ConvertOne(i, sources[i], request, engine, naming, reserved, journal, cancel);
                 }
                 outcomes[i] = outcome;
                 finished?.Invoke(outcome);
@@ -74,23 +75,25 @@ public static class ConvertJob
         }).ToList();
         foreach (var w in workers) w.Start();
         foreach (var w in workers) w.Join();
+        journal?.CleanUp();
 
         var failed = outcomes.Where(o => !o.Succeeded).ToList();
         return new BatchResult(outcomes.Count(o => o.Succeeded), failed, cancel.IsCancellationRequested);
     }
 
     static ItemOutcome ConvertOne(int index, string source, ConvertRequest request, IImageConverter engine,
-        object naming, HashSet<string> reserved, CancellationToken cancel)
+        object naming, HashSet<string> reserved, TempJournal? journal, CancellationToken cancel)
     {
         string? temp = null;
         try
         {
             if (!File.Exists(source)) throw new ConvertFailedException(ConvertError.SourceUnavailable, $"{source} is gone.");
-            string folder = request.OutputFolder is { Length: > 0 } f ? Path.GetFullPath(f) : Path.GetDirectoryName(Path.GetFullPath(source))!;
+            string folder = OutputNaming.Folder(source, request.OutputFolder);
             Directory.CreateDirectory(folder);
 
             string destination = Reserve(source, request, naming, reserved);
             string written = Path.Combine(folder, $"{Path.GetFileName(destination)}.{Guid.NewGuid():N}{TempSuffix}");
+            journal?.Add(written);
             temp = written;
             engine.Convert(source, written, request.Target, request.Quality, cancel);
             cancel.ThrowIfCancellationRequested();

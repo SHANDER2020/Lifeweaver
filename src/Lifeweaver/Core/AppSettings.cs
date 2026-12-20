@@ -78,18 +78,19 @@ public sealed class ConverterSettings
         set => Target = Lifeweaver.Converter.TargetFormats.Name(value);
     }
 
-    /// <summary>The folder to write into, or null for "next to the originals" (also when the folder is not set).</summary>
+    /// <summary>The folder to write into, or null for "next to the originals" (also when the folder is not set or not a full path).</summary>
     [System.Text.Json.Serialization.JsonIgnore]
-    public string? EffectiveOutputFolder => UseOutputFolder && !string.IsNullOrWhiteSpace(OutputFolder) ? OutputFolder : null;
+    public string? EffectiveOutputFolder => UseOutputFolder && Lifeweaver.Converter.OutputNaming.IsUsableFolder(OutputFolder) ? OutputFolder.Trim() : null;
 
-    /// <summary>Valid settings from whatever was read: missing object → defaults; unknown target → PNG; quality clamped.</summary>
+    /// <summary>Valid settings from whatever was read: missing object → defaults; unknown target → PNG; quality clamped;
+    /// an output folder that is not a full path is not used.</summary>
     public static ConverterSettings Sanitize(ConverterSettings? s)
     {
         s ??= new ConverterSettings();
         s.Target = Lifeweaver.Converter.TargetFormats.Name(Lifeweaver.Converter.TargetFormats.Parse(s.Target));
         s.Quality = Lifeweaver.Converter.ConvertPolicy.ClampQuality(s.Quality);
         s.OutputFolder ??= "";
-        if (s.OutputFolder.Length == 0) s.UseOutputFolder = false;
+        if (!Lifeweaver.Converter.OutputNaming.IsUsableFolder(s.OutputFolder)) s.UseOutputFolder = false;
         return s;
     }
 }

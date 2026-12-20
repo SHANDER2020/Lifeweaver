@@ -41,6 +41,7 @@ static class Program
 
         if (!TryAcquireSingleInstance(out var mutex)) return;
         if (Installer.IsRunningFromInstallPath()) Installer.CleanUpLeftovers(); // the exe an update replaced
+        Converter.TempJournal.Default.CleanUp(); // temporary files of a conversion the last run could not finish
 
         var settings = AppSettings.Load(AppSettings.DefaultPath);
         if (InstallFlow.OnStart(Installer.IsRunningFromInstallPath(), IsTaskRegisteredSafe(),

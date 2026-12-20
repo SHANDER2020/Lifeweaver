@@ -169,3 +169,123 @@ public class ConvertItemTests
         Assert.Equal("2 файли, з них 1 — не зображення", ConvertSummary.ListLine([a, b]));
     }
 }
+
+/// <summary>The review fixes in the window: a throwing probe, clearing mid-add, closing mid-batch. Headless, no batch toast.</summary>
+public class ConverterFormRobustnessTests
+{
+    static void RunSta(Action body)
+    {
+        System.Runtime.ExceptionServices.ExceptionDispatchInfo? error = null;
+        var thread = new Thread(() =>
+        {
+            try { body(); }
+            catch (Exception ex) { error = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex); }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+        error?.Throw();
+    }
+
+    static void PumpUntil(Func<bool> done, int timeoutMs = 5000)
+    {
+        var until = Environment.TickCount64 + timeoutMs;
+        while (!done())
+        {
+            if (Environment.TickCount64 > until) throw new TimeoutException();
+            Application.DoEvents();
+            Thread.Sleep(5);
+        }
+    }
+
+    static string MakeFolder(params string[] names)
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "Lifeweaver.Tests", "form-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        foreach (var n in names) File.WriteAllBytes(Path.Combine(dir, n), new byte[16]);
+        return dir;
+    }
+
+    sealed class NeverEngine : IImageConverter
+    {
+        public void Convert(string source, string destination, TargetFormat target, int quality, CancellationToken cancel) =>
+            throw new InvalidOperationException("no batch in these tests");
+    }
+
+    [Fact]
+    public void AThrowingProbe_FailsOnlyThatFile_AndTheRestAreChecked()
+    {
+        string dir = MakeFolder(Enumerable.Range(1, 40).Select(i => $"img{i:00}.png").Append("boom.png").ToArray());
+        try
+        {
+            RunSta(() =>
+            {
+                using var form = new ConverterForm(new AppSettings(), () => new NeverEngine(), () => { },
+                    p => Path.GetFileName(p) == "boom.png" ? throw new ArgumentException("empty stream") : new ProbeResult("PNG", 100, null));
+                _ = form.Handle;
+                form.AddPaths([dir]);
+                PumpUntil(() => form.RowTexts.Count == 41 && form.RowTexts.All(r => r[3] != "перевірка…"));
+                var boom = form.RowTexts.Single(r => r[0] == "boom.png");
+                Assert.Equal(ConvertTexts.Reason(ConvertError.Unknown), boom[3]);
+                Assert.Equal(40, form.RowTexts.Count(r => r[3] == "очікує"));
+            });
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
+
+    [Fact]
+    public void ClearingWhileAdding_LeavesNoStuckRows_AndLaterAddsWork()
+    {
+        string slow = MakeFolder("a1.png", "a2.png", "a3.png");
+        string next = MakeFolder("b1.png");
+        using var gate = new ManualResetEventSlim();
+        try
+        {
+            RunSta(() =>
+            {
+                using var form = new ConverterForm(new AppSettings(), () => new NeverEngine(), () => { }, p =>
+                {
+                    if (Path.GetFileName(p).StartsWith('a')) gate.Wait(5000); // the first add is still checking when the list is cleared
+                    return new ProbeResult("PNG", 100, null);
+                });
+                _ = form.Handle;
+                form.AddPaths([slow]);
+                PumpUntil(() => form.RowTexts.Count == 3);
+                form.ClearListForTest();
+                Assert.Empty(form.RowTexts);
+
+                form.AddPaths([next]);
+                gate.Set(); // the old add finishes now: its results must not come back
+                PumpUntil(() => form.RowTexts.Count == 1 && form.RowTexts[0][3] == "очікує");
+                Thread.Sleep(150);
+                Application.DoEvents();
+                Assert.Equal([["b1.png", "PNG", "16 Б", "очікує"]], form.RowTexts);
+                Assert.False(form.IsChecking);
+            });
+        }
+        finally
+        {
+            Directory.Delete(slow, recursive: true);
+            Directory.Delete(next, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(CloseReason.WindowsShutDown, false)]
+    [InlineData(CloseReason.TaskManagerClosing, false)]
+    [InlineData(CloseReason.ApplicationExitCall, false)]
+    [InlineData(CloseReason.UserClosing, true)]
+    public void ClosingMidBatch_IsVetoedOnlyWhenTheUserClosed(CloseReason reason, bool vetoed)
+    {
+        RunSta(() =>
+        {
+            using var form = new ConverterForm(new AppSettings(), () => new NeverEngine(), () => { }, _ => new ProbeResult("PNG", 1, null));
+            _ = form.Handle;
+            form.SimulateBusyForTest();
+            var e = new FormClosingEventArgs(reason, cancel: false);
+            form.RaiseFormClosingForTest(e);
+            Assert.Equal(vetoed, e.Cancel);
+            Assert.True(form.BatchCancelRequested);
+        });
+    }
+}
