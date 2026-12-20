@@ -115,5 +115,44 @@ endorsed by it.
 | zlib | 1.4.0 | zlib License |
 | Zstandard | 1.6.0 | BSD-3-Clause |
 
-The LGPL-licensed libraries are used unmodified as part of that DLL. Their complete corresponding sources are
-available from the repositories named in the notice file.
+The LGPL-licensed libraries are used unmodified as part of that DLL.
+
+### Corresponding source
+
+The exact sources of the LGPL-licensed components in `Magick.Native-Q8-x64.dll` (and of ImageMagick itself) are at
+these pinned commits:
+
+| Component | Version | License | Source (pinned commit) |
+|---|---|---|---|
+| ImageMagick | 7.1.2-37 | ImageMagick License | <https://github.com/ImageMagick/ImageMagick/tree/7f2697b5372ddd9ee47a8ee9ddedfa996090b07f> |
+| libheif | 1.23.7 | LGPL-3.0 | <https://github.com/ImageMagick/heif/tree/498042a72e805c50e5e84b57e15327f3cfdf6a63> |
+| libde265 | 1.1.3 | LGPL-3.0 | <https://github.com/ImageMagick/de265/tree/5a0bf9f624d810de6af20e41ac3cfd92bf7de508> |
+| liblqr | 0.4.2 | LGPL-3.0 | <https://github.com/ImageMagick/lqr/tree/a2e9e8b5b41bf0569f51482707a12d354a086f3a> |
+| LibRaw | 0.22.3 | LGPL-2.1 | <https://github.com/ImageMagick/raw/tree/71399d76efc3fa915bf3fb01ddede994b549a80a> |
+| liblzma | 5.8.5 | LGPL-2.1 (as listed) | <https://github.com/ImageMagick/lzma/tree/68bc9245a921422c7000be4d2fa8f1b949773efc> |
+| cairo | 1.18.6 | MPL-1.1 / LGPL-2.1 | <https://github.com/ImageMagick/cairo/tree/4334da83d8f44abe5aab1a11956e3f8e6e58eac7> |
+| FriBidi | 1.0.18 | LGPL-2.1 | <https://github.com/ImageMagick/fribidi/tree/a51f6765d9bfafab1f7bd3f5f507ccf1eac6be6b> |
+| gdk-pixbuf | 2.44.8 | LGPL-2.1 | <https://github.com/ImageMagick/gdk-pixbuf/tree/92a234886a0337480770ef93dc74ea920bf39ab3> |
+| GLib | 2.64.3 | LGPL-2.1 | <https://github.com/ImageMagick/glib/tree/a6e49289595163c1fad25af24f58e0fd6a05cc2c> |
+| libcroco | 0.6.13 | LGPL-2.0 | <https://github.com/ImageMagick/croco/tree/178785cdc6faecad555a4e6fe4fda2b625046e8e> |
+| Pango | 1.45.3 | LGPL-2.0 | <https://github.com/ImageMagick/pango/tree/0b1e4536e0005f3c36b523c17ea12322490efd45> |
+| librsvg | 2.40.20 | LGPL-2.0 | <https://github.com/ImageMagick/rsvg/tree/227ecf724e7b972efab84cf654aae23c981bc548> |
+
+The build scripts that link them into the DLL are in Magick.Native (<https://github.com/dlemstra/Magick.Native>),
+the release that Magick.NET 15.1.2 ships. The commits of every other bundled library are in the notice file.
+
+**Written offer.** For at least three years after each Lifeweaver release that contains `Magick.Native-Q8-x64.dll`,
+anyone may ask for a complete copy of the corresponding source of the LGPL-licensed components above (as an archive
+of those commits) by opening an issue in Lifeweaver's GitHub repository; it is provided at no charge beyond the cost
+of transfer.
+
+### Using a modified library
+
+Lifeweaver checks the extracted `magick\Magick.Native-Q8-x64.dll` against the SHA-256 of the copy embedded in
+`Lifeweaver.exe` before every load and rewrites it from that copy if it differs (the app runs elevated, so it must
+never load a DLL that something else replaced). Swapping the extracted file therefore does not work: a replaced DLL
+is restored on the next start. To run Lifeweaver with a modified or rebuilt ImageMagick or delegate library, rebuild
+Lifeweaver from its MIT-licensed source (this repository) with your own `Magick.Native-Q8-x64.dll`: point the
+`EmbeddedResource` in `src/Lifeweaver.MagickData/Lifeweaver.MagickData.csproj` at it and run `publish.ps1`. The
+check compares against whatever DLL is embedded, not against a fixed hash, so no code change is needed; the library
+must keep the Magick.NET 15.1.2 native interface.

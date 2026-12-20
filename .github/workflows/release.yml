@@ -34,4 +34,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-        run: gh release create $env:TAG publish/Lifeweaver.exe --title "Lifeweaver $env:TAG" --generate-notes --verify-tag
+        # The exe stays the only publish output (publish.ps1); the notices ride along as a second asset.
+        run: gh release create $env:TAG publish/Lifeweaver.exe THIRD-PARTY-NOTICES.md --title "Lifeweaver $env:TAG" --generate-notes --verify-tag
