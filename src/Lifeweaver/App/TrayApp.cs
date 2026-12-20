@@ -53,6 +53,7 @@ public sealed class TrayApp : ApplicationContext
     IntPtr _iconHandle;
     OverlayForm? _overlay;
     SettingsForm? _settingsForm;
+    ConverterForm? _converterForm;
     bool _cleanedUp;
     bool _recovering;
     long? _lastErrorToastMs;
@@ -77,6 +78,7 @@ public sealed class TrayApp : ApplicationContext
         };
         _menu.Items.Add("Зробити скрін", null, (_, _) => CaptureAfterMenuCloses());
         _menu.Items.Add("Відкрити папку зі скрінами", null, (_, _) => OpenSaveFolder());
+        _menu.Items.Add("Конвертувати фото…", null, (_, _) => ShowConverter());
         _menu.Items.Add("Налаштування…", null, (_, _) => ShowSettings());
         if (InstallFlow.ShowInstallMenuItem(Installer.IsRunningFromInstallPath(), Elevation.IsAdministratorsAccount()))
             _menu.Items.Add("Встановити…", null, (_, _) => Install());
@@ -276,6 +278,7 @@ public sealed class TrayApp : ApplicationContext
     void TrimMemory()
     {
         if (_cleanedUp || _overlay is not null) return; // an open overlay schedules another trim when it closes
+        if (_converterForm is not null) return;          // nor while the converter is open: it schedules one when it is released
         GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
         GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
         GC.WaitForPendingFinalizers();
@@ -368,6 +371,42 @@ public sealed class TrayApp : ApplicationContext
         _settingsForm.Activate();
     }
 
+    /// <summary>
+    /// Opens the photo converter, or brings the open one to the front (restored if minimised): one window at a time.
+    /// When it is released (closed, batch over) ImageMagick's images are long disposed: collect and trim the rest.
+    /// The native library itself stays loaded (it cannot be unloaded safely); its pages are file-backed and leave
+    /// the working set with the trim.
+    /// </summary>
+    void ShowConverter()
+    {
+        if (_cleanedUp) return;
+        try
+        {
+            if (_converterForm is { IsDisposed: false } open)
+            {
+                if (open.WindowState == FormWindowState.Minimized) open.WindowState = FormWindowState.Normal;
+                open.Activate();
+                Win32.SetForegroundWindow(open.Handle);
+                return;
+            }
+            var form = new ConverterForm(_settings);
+            form.Released += () =>
+            {
+                if (_converterForm == form) _converterForm = null;
+                ScheduleTrim();
+            };
+            _converterForm = form;
+            form.Show();
+            form.Activate();
+        }
+        catch (Exception ex)
+        {
+            Log.Write($"opening the converter failed: {ex}");
+            _converterForm = null;
+            Toast.Show("✕ Не вдалося відкрити конвертер", error: true);
+        }
+    }
+
     // ---------------------------------------------------------------- system events
 
     void OnSessionSwitch(object? sender, SessionSwitchEventArgs e)
@@ -454,6 +493,7 @@ public sealed class TrayApp : ApplicationContext
         _overlay?.Close();
         _ocr.Dispose();
         _settingsForm?.Close();
+        _converterForm?.Dispose(); // exiting: no waiting for a batch (its threads are background threads)
         _notifyIcon.Visible = false;
         _notifyIcon.Icon?.Dispose();
         _notifyIcon.Dispose();
