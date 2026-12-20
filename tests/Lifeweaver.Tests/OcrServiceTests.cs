@@ -87,11 +87,11 @@ public class OcrServiceTests
     public async Task Requests_KeepTheEngineAlive()
     {
         var engine = new FakeEngine();
-        using var service = new OcrService(() => engine, TimeSpan.FromMilliseconds(300));
-        for (int i = 0; i < 5; i++)
+        using var service = new OcrService(() => engine, TimeSpan.FromSeconds(1.5));
+        for (int i = 0; i < 6; i++)
         {
             await service.RecognizeAsync(Image);
-            await Task.Delay(100);
+            await Task.Delay(400); // 6 × 400 ms outlasts the 1.5 s idle limit; each gap stays far below it
         }
         Assert.False(engine.Disposed);
     }
