@@ -23,6 +23,9 @@ public sealed class AppSettings
     /// <summary>The user answered "Ні" to the first-run install prompt: don't ask again (the tray menu still offers it).</summary>
     public bool InstallDeclined { get; set; }
 
+    /// <summary>The photo converter's last choices. Missing in files written before it existed: defaults then.</summary>
+    public ConverterSettings Converter { get; set; } = new();
+
     /// <summary>Reads settings; returns defaults if the file is missing, unreadable or corrupt. Never throws.</summary>
     public static AppSettings Load(string path)
     {
@@ -32,6 +35,7 @@ public sealed class AppSettings
             var s = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(path), JsonOptions);
             if (s is null) return new AppSettings();
             if (string.IsNullOrWhiteSpace(s.SaveFolder)) s.SaveFolder = DefaultSaveFolder;
+            s.Converter = ConverterSettings.Sanitize(s.Converter);
             return s;
         }
         catch (Exception)
@@ -46,5 +50,46 @@ public sealed class AppSettings
         string? dir = Path.GetDirectoryName(path);
         if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
         File.WriteAllText(path, JsonSerializer.Serialize(this, JsonOptions));
+    }
+}
+
+/// <summary>
+/// The converter window's choices, stored under "Converter" in settings.json. Plain strings and numbers so that an
+/// unknown or hand-edited value falls back to its default instead of making the whole file unreadable.
+/// </summary>
+public sealed class ConverterSettings
+{
+    /// <summary>Target format by name ("PNG", "JPG", "WebP"…, see <see cref="Lifeweaver.Converter.TargetFormats.Name"/>).</summary>
+    public string Target { get; set; } = Lifeweaver.Converter.TargetFormats.Name(Lifeweaver.Converter.TargetFormats.Default);
+
+    /// <summary>Quality slider for lossy targets, 1–100.</summary>
+    public int Quality { get; set; } = Lifeweaver.Converter.ConvertPolicy.DefaultQuality;
+
+    /// <summary>True: write into <see cref="OutputFolder"/>; false (default): next to each original.</summary>
+    public bool UseOutputFolder { get; set; }
+
+    /// <summary>The chosen output folder; kept even while <see cref="UseOutputFolder"/> is off.</summary>
+    public string OutputFolder { get; set; } = "";
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Lifeweaver.Converter.TargetFormat TargetFormat
+    {
+        get => Lifeweaver.Converter.TargetFormats.Parse(Target);
+        set => Target = Lifeweaver.Converter.TargetFormats.Name(value);
+    }
+
+    /// <summary>The folder to write into, or null for "next to the originals" (also when the folder is not set).</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? EffectiveOutputFolder => UseOutputFolder && !string.IsNullOrWhiteSpace(OutputFolder) ? OutputFolder : null;
+
+    /// <summary>Valid settings from whatever was read: missing object → defaults; unknown target → PNG; quality clamped.</summary>
+    public static ConverterSettings Sanitize(ConverterSettings? s)
+    {
+        s ??= new ConverterSettings();
+        s.Target = Lifeweaver.Converter.TargetFormats.Name(Lifeweaver.Converter.TargetFormats.Parse(s.Target));
+        s.Quality = Lifeweaver.Converter.ConvertPolicy.ClampQuality(s.Quality);
+        s.OutputFolder ??= "";
+        if (s.OutputFolder.Length == 0) s.UseOutputFolder = false;
+        return s;
     }
 }
